@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: pios
+      POSTGRES_USER: pios
+      POSTGRES_PASSWORD: pios_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pios_pg:/var/lib/postgresql/data
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://pios:pios_password@db:5432/pios
+      JWT_SECRET: "dev-secret-change-me"
+      JWT_ALG: "HS256"
+      ACCESS_TOKEN_EXPIRE_MINUTES: 60
+      LLM_PROVIDER: "ollama" # or "openrouter"
+      OLLAMA_BASE_URL: "http://host.docker.internal:11434"
+      OPENROUTER_API_KEY: ""
+      CHROMA_PERSIST_DIR: /data/chroma
+      LOG_LEVEL: "INFO"
+    volumes:
+      - pios_chroma:/data/chroma
+      - ./backend:/app/backend
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend/Dockerfile
+    environment:
+      API_BASE_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api
+
+volumes:
+  pios_pg:
+  pios_chroma:
+
