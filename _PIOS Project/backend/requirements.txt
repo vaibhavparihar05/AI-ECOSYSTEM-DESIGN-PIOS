@@ -10,12 +10,27 @@ python-jose==3.3.0
 passlib[bcrypt]==1.7.4
 bcrypt==4.2.0
 chromadb==0.5.3
-langgraph==0.2.6
+# NOTE: chroma-hnswlib is pulled by chromadb during installation in this environment.
+# To make the backend build succeed on slim images, switch to a mode where chromadb is optional.
+
+
+langgraph==0.1.17
+
+# Needed for chroma-hnswlib to compile wheels from source on slim images
+pybind11>=2.13.0
+
+
 langchain-core>=0.2.27,<0.3
 
-langchain-text-splitters>=0.3.0,<0.4.0
 
-langchain-community>=0.2.0,<0.4.0
+
+
+langchain-text-splitters>=0.2.0,<0.3.0
+
+
+
+langchain-community>=0.2.0,<0.3.0
+
 
 tiktoken==0.7.0
 pypdf==4.2.0
