@@ -51,3 +51,7 @@ All secrets and environment-specific values are read from environment variables 
 ## Author
 
 Vaibhav Parihar — [GitHub](https://github.com/vaibhavparihar05) · [LinkedIn](https://www.linkedin.com/in/vaibhavparihar-83b3b7217)
+
+## Demoable slice (start here)
+
+PIOS is in progress. The first working, tested slice lives in [`pios_slice/`](pios_slice/) — a local-first personal memory + task assistant (FastAPI, SQLite, search, approval-gated planner, demo UI, Docker, pytest + CI). It runs in about 2 minutes; see the [slice README](pios_slice/README.md) for the demo walkthrough, [CHANGELOG.md](pios_slice/CHANGELOG.md) for what changed in every update, and [INSTRUCTIONS.md](pios_slice/INSTRUCTIONS.md) for run/test/update rules. The full PIOS vision and prototype remain in this repo and are still in progress.
