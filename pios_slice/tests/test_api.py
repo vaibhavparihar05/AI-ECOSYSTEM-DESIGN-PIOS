@@ -87,3 +87,37 @@ def test_approve_reject_flow(client):
     r = client.post(f"/approvals/{second['id']}/reject")
     assert r.json()["status"] == "rejected"
     assert client.post("/approvals/9999/approve").status_code == 404
+
+
+def test_ui_route_serves_demo_page(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "text/html" in r.headers["content-type"]
+    for marker in ("PIOS slice v0.1", "in progress", "Add a note",
+                   "Add a task", "Search your memory",
+                   "Plan next actions", "Pending approvals"):
+        assert marker in r.text
+    # Local-first: no external assets/CDN references.
+    assert "http://" not in r.text and "https://" not in r.text
+
+
+def test_seed_demo_creates_expected_counts(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "seed_demo",
+        Path(__file__).resolve().parent.parent / "scripts" / "seed_demo.py")
+    seed_demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed_demo)
+
+    store = Store(str(tmp_path / "seed.db"))
+    result = seed_demo.seed(store)
+    assert result == {"seeded": True, "notes": 5, "tasks": 5}
+    assert len(store.list_notes()) == 5
+    assert len(store.list_tasks()) == 5
+    assert all(n["title"].startswith("Demo:") for n in store.list_notes())
+    # Re-running without force does not duplicate demo data.
+    again = seed_demo.seed(store)
+    assert again["seeded"] is False
+    assert len(store.list_notes()) == 5

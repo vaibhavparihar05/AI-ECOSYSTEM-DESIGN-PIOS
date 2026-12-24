@@ -6,7 +6,10 @@ wait for human approval. No external calls, no connectors, no execution.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
 
 from . import planner
 from .models import (
@@ -28,6 +31,12 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     def db() -> Store:
         return app.state.store
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        """Minimal single-page demo UI (vanilla JS, no external assets)."""
+        return FileResponse(Path(__file__).parent / "static" / "index.html",
+                            media_type="text/html")
 
     @app.get("/health")
     def health() -> dict:

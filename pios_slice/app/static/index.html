@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIOS slice v0.1 — in progress</title>
+<style>
+  :root { color-scheme: light dark; --accent:#2563eb; --muted:#6b7280; --card:rgba(127,127,127,.08); }
+  * { box-sizing:border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin:0; padding:1rem; line-height:1.45; }
+  main { max-width: 980px; margin: 0 auto; }
+  header p { color: var(--muted); margin-top:.25rem; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(280px,1fr)); gap:1rem; }
+  section { background:var(--card); border-radius:12px; padding:1rem; }
+  h1 { margin-bottom:0; } h2 { margin-top:0; font-size:1.05rem; }
+  label { display:block; font-size:.85rem; margin:.6rem 0 .2rem; }
+  input, textarea { width:100%; padding:.5rem; border-radius:8px; border:1px solid var(--muted); font:inherit; }
+  button { margin-top:.7rem; padding:.5rem .9rem; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; font:inherit; }
+  button.secondary { background:transparent; color:inherit; border:1px solid var(--muted); }
+  ul { padding-left:1.1rem; } li { margin:.45rem 0; }
+  .score, .meta { color:var(--muted); font-size:.85rem; }
+  .status { min-height:1.2em; color:var(--muted); font-size:.9rem; }
+  .wide { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>PIOS slice v0.1 — in progress</h1>
+    <p>Personal memory + task assistant. Local-first demo: remember → search → plan → human approves. Nothing is executed automatically.</p>
+    <p class="status" id="status" role="status"></p>
+  </header>
+
+  <div class="grid">
+    <section>
+      <h2>Add a note</h2>
+      <form id="note-form">
+        <label for="note-title">Title</label>
+        <input id="note-title" required maxlength="200" placeholder="Interview prep">
+        <label for="note-body">Body</label>
+        <textarea id="note-body" rows="3" placeholder="Spring Boot JWT security questions to revise"></textarea>
+        <label for="note-tags">Tags (comma separated)</label>
+        <input id="note-tags" placeholder="java, career">
+        <button type="submit">Save note</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Add a task</h2>
+      <form id="task-form">
+        <label for="task-title">Title</label>
+        <input id="task-title" required maxlength="200" placeholder="Apply to backend roles">
+        <label for="task-detail">Detail</label>
+        <textarea id="task-detail" rows="3" placeholder="Pune first, Spring Boot focus"></textarea>
+        <label for="task-due">Due date</label>
+        <input id="task-due" type="date">
+        <button type="submit">Save task</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Search your memory</h2>
+      <form id="search-form">
+        <label for="search-q">Query</label>
+        <input id="search-q" required placeholder="spring boot roles">
+        <button type="submit">Search</button>
+      </form>
+      <ul id="search-results"></ul>
+    </section>
+
+    <section>
+      <h2>Plan next actions</h2>
+      <form id="plan-form">
+        <label for="plan-goal">Goal</label>
+        <input id="plan-goal" required minlength="3" placeholder="Apply for backend job roles">
+        <button type="submit">Propose actions</button>
+      </form>
+      <p class="meta">Proposals wait below for your approval. Approving only records your decision — execution is roadmap, not built.</p>
+    </section>
+
+    <section class="wide">
+      <h2>Pending approvals</h2>
+      <button type="button" class="secondary" id="refresh-approvals">Refresh</button>
+      <ul id="approvals"></ul>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+const statusEl = document.getElementById("status");
+function setStatus(msg) { statusEl.textContent = msg; }
+async function api(path, options) {
+  const res = await fetch(path, Object.assign({headers: {"content-type": "application/json"}}, options || {}));
+  if (!res.ok) throw new Error(path + " failed: " + res.status);
+  return res.status === 204 ? null : res.json();
+}
+function item(text, meta) {
+  const li = document.createElement("li");
+  li.textContent = text;
+  if (meta) {
+    const span = document.createElement("span");
+    span.className = "meta"; span.textContent = " — " + meta;
+    li.appendChild(span);
+  }
+  return li;
+}
+document.getElementById("note-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const tags = document.getElementById("note-tags").value.split(",").map(s => s.trim()).filter(Boolean);
+  try {
+    await api("/notes", {method: "POST", body: JSON.stringify({
+      title: document.getElementById("note-title").value,
+      body: document.getElementById("note-body").value, tags})});
+    e.target.reset(); setStatus("Note saved to local memory.");
+  } catch (err) { setStatus(String(err)); }
+});
+document.getElementById("task-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const due = document.getElementById("task-due").value;
+  try {
+    await api("/tasks", {method: "POST", body: JSON.stringify({
+      title: document.getElementById("task-title").value,
+      detail: document.getElementById("task-detail").value,
+      due_date: due || null})});
+    e.target.reset(); setStatus("Task saved.");
+  } catch (err) { setStatus(String(err)); }
+});
+document.getElementById("search-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = document.getElementById("search-q").value;
+  const list = document.getElementById("search-results");
+  list.replaceChildren();
+  try {
+    const hits = await api("/search?q=" + encodeURIComponent(q));
+    if (!hits.length) list.appendChild(item("No matches in memory yet."));
+    hits.forEach(h => list.appendChild(item(h.title, h.kind + " · score " + h.score.toFixed(3) + " · " + h.snippet)));
+  } catch (err) { setStatus(String(err)); }
+});
+async function loadApprovals() {
+  const list = document.getElementById("approvals");
+  list.replaceChildren();
+  try {
+    const pending = await api("/approvals?status=pending");
+    if (!pending.length) list.appendChild(item("No pending proposals. Plan something above."));
+    pending.forEach(p => {
+      const li = item(p.action, p.rationale);
+      [["Approve", "approve"], ["Reject", "reject"]].forEach(([label, verb]) => {
+        const btn = document.createElement("button");
+        btn.type = "button"; btn.textContent = label;
+        if (verb === "reject") btn.className = "secondary";
+        btn.addEventListener("click", async () => {
+          try {
+            await api("/approvals/" + p.id + "/" + verb, {method: "POST"});
+            setStatus("Proposal " + verb + "d. Nothing was executed.");
+            loadApprovals();
+          } catch (err) { setStatus(String(err)); }
+        });
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(btn);
+      });
+      list.appendChild(li);
+    });
+  } catch (err) { setStatus(String(err)); }
+}
+document.getElementById("plan-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const data = await api("/plan", {method: "POST", body: JSON.stringify({
+      goal: document.getElementById("plan-goal").value})});
+    setStatus(data.proposals.length + " proposal(s) created — all pending your approval.");
+    loadApprovals();
+  } catch (err) { setStatus(String(err)); }
+});
+document.getElementById("refresh-approvals").addEventListener("click", loadApprovals);
+loadApprovals();
+</script>
+</body>
+</html>

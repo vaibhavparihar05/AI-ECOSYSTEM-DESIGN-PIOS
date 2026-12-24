@@ -4,6 +4,24 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-24 — Increment #2: demo UI + seed + docs discipline
+
+- **Commits:** docs `5d3ab49` (this changelog + `INSTRUCTIONS.md`);
+  increment #2 commit recorded in the following entry once pushed.
+- **What:** Single-page demo UI at `GET /` (vanilla JS, zero external
+  assets; add note/task, scored search, plan, approve/reject pending
+  proposals), `scripts/seed_demo.py` (5 demo notes + 5 demo tasks,
+  idempotent), README 2-minute demo walkthrough, Dockerfile copies
+  `scripts/`. `CHANGELOG.md` + `INSTRUCTIONS.md` added: every PIOS update
+  is recorded here with commit, what/why, tests/CI, next step.
+- **Why:** Make the slice demoable in 2 minutes and keep every future
+  update authentic and traceable.
+- **Tests/CI:** 8 pytest tests passed locally (6 existing + UI route +
+  seed); live smoke test: seed inserted 5/5, re-run skipped, UI 200,
+  search returned ranked hits. CI result recorded after push.
+- **Next:** Verify CI green; root README links the slice; embeddings
+  search is the next roadmap slice.
+
 ## 2026-12-24 — Killer slice v0.1 + CI
 
 - **Commits:**

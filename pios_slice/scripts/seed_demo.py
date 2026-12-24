@@ -1,0 +1,94 @@
+"""Seed clearly-labelled DEMO data for a 2-minute PIOS slice walkthrough.
+
+Usage (from the pios_slice folder):
+    python scripts/seed_demo.py            # uses PIOS_DB_PATH or pios_slice.db
+    python scripts/seed_demo.py --force    # seed even if data already exists
+
+All content below is fictional demo data for trying search/planning;
+it is not the user's real memory. Delete the DB file to remove it.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.store import Store  # noqa: E402
+
+DEMO_NOTES = [
+    ("Demo: job hunt focus",
+     "Backend roles in Pune first. Spring Boot and Python are the core "
+     "stack to lead with; keep applications tailored per job description.",
+     ["demo", "career"]),
+    ("Demo: Spring Boot interview prep",
+     "Revise JWT auth with BCrypt, security filter chain, JPA "
+     "relationships, and REST API design questions.",
+     ["demo", "java", "interview"]),
+    ("Demo: Python strengths",
+     "Python file hashing and threat detection experience; comfortable "
+     "with FastAPI, SQLite and writing pytest suites.",
+     ["demo", "python"]),
+    ("Demo: portfolio projects",
+     "Job tracker API proves Spring Boot, E-Shop v2 proves secure PHP, "
+     "PIOS slice proves Python and agent approval design.",
+     ["demo", "portfolio"]),
+    ("Demo: weekly learning plan",
+     "Two DSA problems a day, one system design topic a week, SQL "
+     "queries practice before interviews.",
+     ["demo", "learning"]),
+]
+
+DEMO_TASKS = [
+    ("Demo: apply to backend roles",
+     "Shortlist Pune Spring Boot roles and tailor the resume per JD.",
+     "doing", None),
+    ("Demo: revise Spring Boot security",
+     "JWT filter chain and BCrypt notes before the next interview.",
+     "todo", None),
+    ("Demo: practise SQL queries",
+     "Joins, group by, window functions with example tables.",
+     "todo", None),
+    ("Demo: update portfolio README",
+     "Link the PIOS slice demo and keep status labels honest.",
+     "todo", None),
+    ("Demo: mock interview",
+     "Explain the job tracker API architecture out loud in five minutes.",
+     "done", None),
+]
+
+
+def seed(store: Store, force: bool = False) -> dict:
+    """Insert demo notes/tasks. Skips if data exists unless force=True."""
+    existing_notes = len(store.list_notes())
+    existing_tasks = len(store.list_tasks())
+    if (existing_notes or existing_tasks) and not force:
+        return {"seeded": False, "notes": existing_notes,
+                "tasks": existing_tasks}
+    for title, body, tags in DEMO_NOTES:
+        store.add_note(title, body, tags)
+    for title, detail, status, due_date in DEMO_TASKS:
+        store.add_task(title, detail, status, due_date)
+    return {"seeded": True, "notes": len(DEMO_NOTES),
+            "tasks": len(DEMO_TASKS)}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--force", action="store_true",
+                        help="seed even if the database already has data")
+    args = parser.parse_args()
+    store = Store()
+    result = seed(store, force=args.force)
+    if result["seeded"]:
+        print(f"Seeded demo data into {store.db_path}: "
+              f"{result['notes']} notes, {result['tasks']} tasks.")
+    else:
+        print(f"Database {store.db_path} already has "
+              f"{result['notes']} notes and {result['tasks']} tasks; "
+              "skipping (use --force to add demo data anyway).")
+
+
+if __name__ == "__main__":
+    main()

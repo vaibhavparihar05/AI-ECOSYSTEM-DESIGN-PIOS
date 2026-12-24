@@ -27,11 +27,15 @@ automatically, ever.
   approved actions is roadmap, not built.
 - **Local-first storage:** SQLite via the Python standard library.
   Zero external services; your data stays in one local file.
+- **Demo UI:** `GET /` serves a single-page vanilla-JS interface
+  (add note/task, search with scores, plan, approve/reject) with no
+  external assets — everything stays local.
 
 ## What it does not do (yet)
 
 - No email/calendar/GitHub connectors — see Privacy below.
-- No LLM planning, no embeddings, no UI. All roadmap, see below.
+- No LLM planning, no embeddings. Roadmap, see below. The UI is a
+  minimal demo page, not a polished product frontend.
 - No auth/multi-user: it is a single-user local demo. Do not expose it
   to the internet as-is.
 
@@ -74,10 +78,39 @@ uvicorn app.main:app --reload
 Configuration is via environment variables only — see `.env.example`.
 No secrets are required; the slice makes no external calls.
 
+## 2-minute demo
+
+```bash
+cd pios_slice
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python scripts/seed_demo.py   # clearly-labelled fictional demo data
+uvicorn app.main:app --reload
+```
+
+Then open <http://localhost:8000/> and:
+
+1. **Search** `spring boot` — seeded notes/tasks come back ranked
+   with scores.
+2. **Plan** the goal `Apply for backend job roles` — proposals
+   appear under Pending approvals, matched against the seeded memory.
+3. **Approve or reject** a proposal. Only your decision is recorded;
+   nothing is executed (execution is roadmap).
+4. Add your own note/task and search again to see memory update.
+
+`seed_demo.py` skips seeding if the database already has data
+(`--force` overrides). Delete the SQLite file to remove demo data.
+With Docker, seed inside the running container instead:
+`docker compose exec pios-slice python scripts/seed_demo.py`.
+
+> Screenshot/GIF: TODO — to be captured from a real local run.
+> No placeholder or stock image is used in the meantime.
+
 ## API
 
 | Method | Path | Purpose |
 |--------|------|---------|
+| GET | `/` | Single-page demo UI |
 | GET | `/health` | Liveness check |
 | POST / GET | `/notes` | Create / list notes |
 | DELETE | `/notes/{id}` | Delete a note (privacy control) |
@@ -110,7 +143,8 @@ pytest -q
 
 Covers note/task CRUD and delete, status pipeline + filtering, search
 ranking, planner creating pending-only proposals (and no auto-created
-tasks), and the approve/reject flow including double-decision conflicts.
+tasks), the approve/reject flow including double-decision conflicts,
+the demo UI route, and demo seeding counts/idempotence.
 
 ## Privacy
 
@@ -128,7 +162,8 @@ tasks), and the approve/reject flow including double-decision conflicts.
 
 1. Embeddings-backed search behind the existing `rank()` interface.
 2. Optional LLM planner (local Ollama first) behind the same approval gate.
-3. Streamlit/React UI over this API; demo GIF in this README.
+3. Richer UI over this API (current page is a minimal demo);
+   real screenshot/GIF in this README.
 4. Execution of approved actions, one safe action type at a time,
    with audit log and undo where possible.
 5. Connectors (GitHub → calendar → email) only after the consent
