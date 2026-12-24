@@ -1,10 +1,11 @@
 """Request/response schemas for the PIOS slice API."""
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class TaskStatus(str, Enum):
@@ -14,10 +15,25 @@ class TaskStatus(str, Enum):
     dropped = "dropped"
 
 
+def _clean_title(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("title must not be blank")
+    return value
+
+
 class NoteCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(default="", max_length=20000)
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, max_length=20)
+
+    _title = field_validator("title")(_clean_title)
+
+    @field_validator("tags")
+    @classmethod
+    def _clean_tags(cls, tags: list[str]) -> list[str]:
+        cleaned = [tag.strip()[:50] for tag in tags if tag.strip()]
+        return list(dict.fromkeys(cleaned))
 
 
 class NoteOut(BaseModel):
@@ -32,7 +48,9 @@ class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     detail: str = Field(default="", max_length=5000)
     status: TaskStatus = TaskStatus.todo
-    due_date: Optional[str] = Field(default=None, description="ISO date, e.g. 2026-12-29")
+    due_date: Optional[date] = Field(default=None, description="ISO date, e.g. 2026-12-29")
+
+    _title = field_validator("title")(_clean_title)
 
 
 class TaskUpdate(BaseModel):
@@ -58,6 +76,14 @@ class SearchHit(BaseModel):
 
 class PlanRequest(BaseModel):
     goal: str = Field(min_length=3, max_length=500)
+
+    @field_validator("goal")
+    @classmethod
+    def _clean_goal(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("goal must be at least 3 characters")
+        return value
 
 
 class ApprovalOut(BaseModel):

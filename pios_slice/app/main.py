@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from . import planner
@@ -28,6 +28,14 @@ def create_app(store: Store | None = None) -> FastAPI:
                     "require human approval; nothing is executed automatically.",
     )
     app.state.store = store or Store()
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
 
     def db() -> Store:
         return app.state.store
@@ -60,7 +68,8 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.post("/tasks", response_model=TaskOut, status_code=201)
     def create_task(payload: TaskCreate) -> dict:
         return db().add_task(payload.title, payload.detail,
-                             payload.status.value, payload.due_date)
+                             payload.status.value,
+                             payload.due_date.isoformat() if payload.due_date else None)
 
     @app.get("/tasks", response_model=list[TaskOut])
     def list_tasks(status: TaskStatus | None = None) -> list[dict]:
@@ -82,6 +91,8 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.get("/search", response_model=list[SearchHit])
     def search(q: str = Query(min_length=1),
                limit: int = Query(default=10, ge=1, le=50)) -> list[dict]:
+        if not q.strip():
+            raise HTTPException(422, "q must not be blank")
         docs = (
             [{"kind": "note", "id": n["id"], "title": n["title"],
               "text": n["body"] + " " + " ".join(n["tags"])} for n in db().list_notes()]

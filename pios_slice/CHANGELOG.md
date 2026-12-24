@@ -4,6 +4,29 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-24 — Polish: screenshots + recruiter weak-point fixes
+
+- **Commit:** recorded after push.
+- **What:** New `docs/screenshots/` with three **real** captures of the
+  seeded demo UI (overview, search results, plan approvals) plus a
+  README explaining/regenerating them; main README now opens with CI
+  badge, 30-second summary, screenshot and a "Why this exists / what
+  it proves" section, screenshot TODO removed. UI: your-memory list
+  (notes/tasks with empty states), focus-visible styles, better muted
+  contrast (light/dark), aria-live results, 44px buttons, meta
+  description + inline favicon, API error details surfaced. API:
+  blank-title/goal/search validation, ISO due-date validation, tag
+  cleanup/limits, security headers. Docker: `.dockerignore` +
+  healthcheck; `.env.example` clarified.
+- **Why:** Remove every recruiter-visible weak point that was safely
+  fixable: no screenshot, no badge, slow first screen, empty-looking
+  UI, weak validation, missing accessibility basics.
+- **Tests/CI:** 10 pytest tests passed locally (8 existing + validation/
+  404s + health/security headers); screenshots captured with headless
+  Chrome against a seeded local run and visually checked. CI result
+  recorded after push.
+- **Next:** Embeddings search; demo GIF; live-demo hosting decision.
+
 ## 2026-12-24 — Increment #2: demo UI + seed + docs discipline
 
 - **Commits:** docs `5d3ab49` (this changelog + `INSTRUCTIONS.md`);

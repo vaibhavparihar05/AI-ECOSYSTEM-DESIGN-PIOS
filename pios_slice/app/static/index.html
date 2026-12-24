@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PIOS slice v0.1 — in progress</title>
+<meta name="description" content="PIOS slice: local-first personal memory + task assistant demo. Remember, search, plan, human approves. In progress.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='%232563eb'/%3E%3Ctext x='50' y='66' font-size='52' text-anchor='middle' fill='white' font-family='sans-serif'%3EP%3C/text%3E%3C/svg%3E">
 <style>
-  :root { color-scheme: light dark; --accent:#2563eb; --muted:#6b7280; --card:rgba(127,127,127,.08); }
+  :root { color-scheme: light dark; --accent:#2563eb; --muted:#4b5563; --card:rgba(127,127,127,.08); }
   * { box-sizing:border-box; }
   body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin:0; padding:1rem; line-height:1.45; }
   main { max-width: 980px; margin: 0 auto; }
@@ -21,6 +23,10 @@
   .score, .meta { color:var(--muted); font-size:.85rem; }
   .status { min-height:1.2em; color:var(--muted); font-size:.9rem; }
   .wide { grid-column: 1 / -1; }
+  @media (prefers-color-scheme: dark) { :root { --muted:#d1d5db; --card:rgba(255,255,255,.08); } }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  button { min-height:44px; }
+  .cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:1rem; }
 </style>
 </head>
 <body>
@@ -65,7 +71,7 @@
         <input id="search-q" required placeholder="spring boot roles">
         <button type="submit">Search</button>
       </form>
-      <ul id="search-results"></ul>
+      <ul id="search-results" aria-live="polite"></ul>
     </section>
 
     <section>
@@ -79,9 +85,18 @@
     </section>
 
     <section class="wide">
+      <h2>Your memory</h2>
+      <button type="button" class="secondary" id="refresh-memory">Refresh</button>
+      <div class="cols">
+        <div><h3>Notes</h3><ul id="notes-list" aria-live="polite"></ul></div>
+        <div><h3>Tasks</h3><ul id="tasks-list" aria-live="polite"></ul></div>
+      </div>
+    </section>
+
+    <section class="wide">
       <h2>Pending approvals</h2>
       <button type="button" class="secondary" id="refresh-approvals">Refresh</button>
-      <ul id="approvals"></ul>
+      <ul id="approvals" aria-live="polite"></ul>
     </section>
   </div>
 </main>
@@ -91,7 +106,11 @@ const statusEl = document.getElementById("status");
 function setStatus(msg) { statusEl.textContent = msg; }
 async function api(path, options) {
   const res = await fetch(path, Object.assign({headers: {"content-type": "application/json"}}, options || {}));
-  if (!res.ok) throw new Error(path + " failed: " + res.status);
+  if (!res.ok) {
+    let detail = res.status;
+    try { const body = await res.json(); if (body.detail) detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail); } catch (e) {}
+    throw new Error(path + " failed: " + detail);
+  }
   return res.status === 204 ? null : res.json();
 }
 function item(text, meta) {
@@ -111,7 +130,7 @@ document.getElementById("note-form").addEventListener("submit", async (e) => {
     await api("/notes", {method: "POST", body: JSON.stringify({
       title: document.getElementById("note-title").value,
       body: document.getElementById("note-body").value, tags})});
-    e.target.reset(); setStatus("Note saved to local memory.");
+    e.target.reset(); setStatus("Note saved to local memory."); loadMemory();
   } catch (err) { setStatus(String(err)); }
 });
 document.getElementById("task-form").addEventListener("submit", async (e) => {
@@ -122,7 +141,7 @@ document.getElementById("task-form").addEventListener("submit", async (e) => {
       title: document.getElementById("task-title").value,
       detail: document.getElementById("task-detail").value,
       due_date: due || null})});
-    e.target.reset(); setStatus("Task saved.");
+    e.target.reset(); setStatus("Task saved."); loadMemory();
   } catch (err) { setStatus(String(err)); }
 });
 document.getElementById("search-form").addEventListener("submit", async (e) => {
@@ -172,6 +191,21 @@ document.getElementById("plan-form").addEventListener("submit", async (e) => {
   } catch (err) { setStatus(String(err)); }
 });
 document.getElementById("refresh-approvals").addEventListener("click", loadApprovals);
+async function loadMemory() {
+  const notesEl = document.getElementById("notes-list");
+  const tasksEl = document.getElementById("tasks-list");
+  try {
+    const [notes, tasks] = await Promise.all([api("/notes"), api("/tasks")]);
+    notesEl.replaceChildren();
+    if (!notes.length) notesEl.appendChild(item("No notes yet. Add one above or run the demo seed."));
+    notes.slice(0, 8).forEach(n => notesEl.appendChild(item(n.title, (n.tags || []).join(", "))));
+    tasksEl.replaceChildren();
+    if (!tasks.length) tasksEl.appendChild(item("No tasks yet. Add one above or run the demo seed."));
+    tasks.slice(0, 8).forEach(task => tasksEl.appendChild(item(task.title, task.status + (task.due_date ? " · due " + task.due_date : ""))));
+  } catch (err) { setStatus(String(err)); }
+}
+document.getElementById("refresh-memory").addEventListener("click", loadMemory);
+loadMemory();
 loadApprovals();
 </script>
 </body>

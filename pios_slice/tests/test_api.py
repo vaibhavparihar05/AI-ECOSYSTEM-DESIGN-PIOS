@@ -121,3 +121,21 @@ def test_seed_demo_creates_expected_counts(tmp_path):
     again = seed_demo.seed(store)
     assert again["seeded"] is False
     assert len(store.list_notes()) == 5
+
+
+def test_validation_and_not_found(client):
+    assert client.post("/notes", json={"title": "   "}).status_code == 422
+    assert client.post("/tasks", json={"title": "x", "due_date": "29-12-2026"}).status_code == 422
+    assert client.post("/plan", json={"goal": "  ab "}).status_code == 422
+    assert client.get("/search", params={"q": "   "}).status_code == 422
+    assert client.delete("/notes/9999").status_code == 404
+    assert client.patch("/tasks/9999", json={"status": "done"}).status_code == 404
+    assert client.get("/approvals", params={"status": "bogus"}).status_code == 422
+    assert client.post("/approvals/9999/approve").status_code == 404
+
+
+def test_health_and_security_headers(client):
+    res = client.get("/health")
+    assert res.status_code == 200
+    assert res.headers["x-content-type-options"] == "nosniff"
+    assert res.headers["x-frame-options"] == "DENY"

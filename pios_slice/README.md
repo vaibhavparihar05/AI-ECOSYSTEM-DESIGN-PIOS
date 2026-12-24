@@ -1,5 +1,20 @@
 # PIOS Slice — Personal Memory + Task Assistant
 
+[![CI](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/actions/workflows/ci.yml/badge.svg)](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/actions/workflows/ci.yml)
+
+**In 30 seconds:** a local-first FastAPI demo that remembers your notes
+and tasks, searches them, and proposes next actions that wait for your
+approval. Run it: `docker compose up --build` → <http://localhost:8000/>.
+Demo: seed + search + plan in [2 minutes](#2-minute-demo).
+Tests: `pytest -q` (also in CI, badge above).
+
+![PIOS slice demo UI with seeded memory](docs/screenshots/01-ui-overview.png)
+
+*Real capture of slice v0.1 with seeded demo data. More:
+[search results](docs/screenshots/02-search-results.png) ·
+[plan approvals](docs/screenshots/03-plan-approvals.png) ·
+[how these were captured](docs/screenshots/README.md).*
+
 > **Status: in progress.** This is the first demoable "killer slice" of
 > [PIOS (Personal Intelligence Operating System)](../README.md) — not the
 > full OS, and not a finished product. It proves one loop end to end:
@@ -10,6 +25,17 @@ smallest version that is actually useful: a local-first memory of notes
 and tasks, search over that memory, and a planner that proposes next
 actions which **wait for explicit human approval**. Nothing is executed
 automatically, ever.
+
+## Why this exists / what it proves
+
+PIOS is Vaibhav's long-term Personal Intelligence Operating System,
+built in public. Instead of starting with the full multi-service vision,
+this slice proves the core loop — remember → search → plan → human
+approves — as small, tested, runnable software: layered FastAPI,
+SQLite storage, ranking search, an approval gate, Docker, pytest and
+CI. It is deliberately honest about its limits (rule-based planner,
+TF-IDF search, no connectors yet) and documents every update in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## What it does
 
@@ -28,8 +54,19 @@ automatically, ever.
 - **Local-first storage:** SQLite via the Python standard library.
   Zero external services; your data stays in one local file.
 - **Demo UI:** `GET /` serves a single-page vanilla-JS interface
-  (add note/task, search with scores, plan, approve/reject) with no
-  external assets — everything stays local.
+  (add note/task, your-memory list, search with scores, plan,
+  approve/reject) with no external assets — everything stays local.
+
+## Why this exists / what it proves
+
+PIOS is Vaibhav's long-term Personal Intelligence Operating System,
+built in public. Instead of starting with the full multi-service vision,
+this slice proves the core loop — remember → search → plan → human
+approves — as small, tested, runnable software: layered FastAPI,
+SQLite storage, ranking search, an approval gate, Docker, pytest and
+CI. It is deliberately honest about its limits (rule-based planner,
+TF-IDF search, no connectors yet) and documents every update in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## What it does not do (yet)
 
@@ -103,8 +140,9 @@ Then open <http://localhost:8000/> and:
 With Docker, seed inside the running container instead:
 `docker compose exec pios-slice python scripts/seed_demo.py`.
 
-> Screenshot/GIF: TODO — to be captured from a real local run.
-> No placeholder or stock image is used in the meantime.
+Screenshots of exactly this flow are in
+[`docs/screenshots/`](docs/screenshots/README.md) — real captures from
+a seeded local run, regenerated as the UI changes.
 
 ## API
 
@@ -144,7 +182,9 @@ pytest -q
 Covers note/task CRUD and delete, status pipeline + filtering, search
 ranking, planner creating pending-only proposals (and no auto-created
 tasks), the approve/reject flow including double-decision conflicts,
-the demo UI route, and demo seeding counts/idempotence.
+the demo UI route, demo seeding counts/idempotence, input validation
+(blank titles, bad due dates, blank search), 404s, and security
+headers.
 
 ## Privacy
 
@@ -162,8 +202,8 @@ the demo UI route, and demo seeding counts/idempotence.
 
 1. Embeddings-backed search behind the existing `rank()` interface.
 2. Optional LLM planner (local Ollama first) behind the same approval gate.
-3. Richer UI over this API (current page is a minimal demo);
-   real screenshot/GIF in this README.
+3. Richer UI over this API (current page is a minimal demo) and a
+   short demo GIF; screenshots already live in `docs/screenshots/`.
 4. Execution of approved actions, one safe action type at a time,
    with audit log and undo where possible.
 5. Connectors (GitHub → calendar → email) only after the consent
