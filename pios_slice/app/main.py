@@ -1,0 +1,118 @@
+"""PIOS killer slice API — personal memory + task assistant.
+
+Status: in progress. Local-first demo slice of the PIOS vision:
+notes/tasks memory, TF-IDF search, rule-based planner whose proposals
+wait for human approval. No external calls, no connectors, no execution.
+"""
+from __future__ import annotations
+
+from fastapi import FastAPI, HTTPException, Query
+
+from . import planner
+from .models import (
+    ApprovalOut, NoteCreate, NoteOut, PlanRequest, PlanResponse,
+    SearchHit, TaskCreate, TaskOut, TaskStatus, TaskUpdate,
+)
+from .search import rank
+from .store import Store
+
+
+def create_app(store: Store | None = None) -> FastAPI:
+    app = FastAPI(
+        title="PIOS Slice — Personal Memory + Task Assistant",
+        version="0.1.0",
+        description="In-progress demo slice of PIOS. Local-first; proposals "
+                    "require human approval; nothing is executed automatically.",
+    )
+    app.state.store = store or Store()
+
+    def db() -> Store:
+        return app.state.store
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok", "service": "pios-slice", "version": "0.1.0"}
+
+    # -- notes ---------------------------------------------------------
+    @app.post("/notes", response_model=NoteOut, status_code=201)
+    def create_note(payload: NoteCreate) -> dict:
+        return db().add_note(payload.title, payload.body, payload.tags)
+
+    @app.get("/notes", response_model=list[NoteOut])
+    def list_notes() -> list[dict]:
+        return db().list_notes()
+
+    @app.delete("/notes/{note_id}", status_code=204)
+    def delete_note(note_id: int) -> None:
+        if not db().delete_note(note_id):
+            raise HTTPException(404, "note not found")
+
+    # -- tasks ---------------------------------------------------------
+    @app.post("/tasks", response_model=TaskOut, status_code=201)
+    def create_task(payload: TaskCreate) -> dict:
+        return db().add_task(payload.title, payload.detail,
+                             payload.status.value, payload.due_date)
+
+    @app.get("/tasks", response_model=list[TaskOut])
+    def list_tasks(status: TaskStatus | None = None) -> list[dict]:
+        return db().list_tasks(status.value if status else None)
+
+    @app.patch("/tasks/{task_id}", response_model=TaskOut)
+    def update_task(task_id: int, payload: TaskUpdate) -> dict:
+        task = db().set_task_status(task_id, payload.status.value)
+        if task is None:
+            raise HTTPException(404, "task not found")
+        return task
+
+    @app.delete("/tasks/{task_id}", status_code=204)
+    def delete_task(task_id: int) -> None:
+        if not db().delete_task(task_id):
+            raise HTTPException(404, "task not found")
+
+    # -- search --------------------------------------------------------
+    @app.get("/search", response_model=list[SearchHit])
+    def search(q: str = Query(min_length=1),
+               limit: int = Query(default=10, ge=1, le=50)) -> list[dict]:
+        docs = (
+            [{"kind": "note", "id": n["id"], "title": n["title"],
+              "text": n["body"] + " " + " ".join(n["tags"])} for n in db().list_notes()]
+            + [{"kind": "task", "id": t["id"], "title": t["title"],
+                "text": t["detail"]} for t in db().list_tasks()]
+        )
+        return rank(q, docs)[:limit]
+
+    # -- planner + approvals -------------------------------------------
+    @app.post("/plan", response_model=PlanResponse, status_code=201)
+    def plan(payload: PlanRequest) -> dict:
+        proposals = planner.propose(payload.goal, db().list_notes(), db().list_tasks())
+        saved = [db().add_approval(payload.goal, p["action"], p["rationale"])
+                 for p in proposals]
+        return {"goal": payload.goal, "proposals": saved}
+
+    @app.get("/approvals", response_model=list[ApprovalOut])
+    def list_approvals(status: str | None = None) -> list[dict]:
+        if status is not None and status not in {"pending", "approved", "rejected"}:
+            raise HTTPException(422, "status must be pending, approved or rejected")
+        return db().list_approvals(status)
+
+    def _decide(approval_id: int, decision: str) -> dict:
+        if db().get_approval(approval_id) is None:
+            raise HTTPException(404, "approval not found")
+        decided = db().decide_approval(approval_id, decision)
+        if decided is None:
+            raise HTTPException(409, "approval already decided")
+        return decided
+
+    @app.post("/approvals/{approval_id}/approve", response_model=ApprovalOut)
+    def approve(approval_id: int) -> dict:
+        # Approval only records the human decision. Execution is roadmap.
+        return _decide(approval_id, "approved")
+
+    @app.post("/approvals/{approval_id}/reject", response_model=ApprovalOut)
+    def reject(approval_id: int) -> dict:
+        return _decide(approval_id, "rejected")
+
+    return app
+
+
+app = create_app()

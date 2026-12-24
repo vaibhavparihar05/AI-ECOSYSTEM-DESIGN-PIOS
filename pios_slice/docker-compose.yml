@@ -1,0 +1,11 @@
+services:
+  pios-slice:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      PIOS_DB_PATH: /data/pios_slice.db
+    volumes:
+      - pios-data:/data
+volumes:
+  pios-data:
