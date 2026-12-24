@@ -1,0 +1,60 @@
+# PIOS Slice — Instructions
+
+How to run, test, and update this slice. PIOS is **in progress**; this is
+the first demoable slice (personal memory + task assistant), not the full
+Personal Intelligence Operating System.
+
+## Run
+
+Docker (one command, from `pios_slice/`):
+
+```bash
+docker compose up --build
+```
+
+Local:
+
+```bash
+pip install -r requirements.txt
+uvicorn app.main:app --reload
+```
+
+Data stays local in SQLite (`PIOS_DB_PATH` env var, see `.env.example`).
+No external APIs, no email/calendar/GitHub connected. Do not expose this
+demo to the internet — it has no auth by design (single-user local demo).
+
+## Test
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q
+```
+
+CI runs the same tests on GitHub Actions for every push touching
+`pios_slice/**`.
+
+## Update rules (every commit)
+
+1. **Authentic only:** real, tested increments. No empty/fake commits, no
+   fabricated features, metrics, or deployment claims.
+2. **Changelog every update:** add an entry to `CHANGELOG.md` in the same
+   commit (or the immediately following docs commit) with date, commit
+   link/hash, what changed, why, tests/CI result, and next step.
+3. **Honest status:** PIOS and this slice stay labelled *in progress*
+   until a feature is built, tested, and verified. Roadmap items are
+   labelled roadmap.
+4. **Privacy gates first:** no connector (email, calendar, GitHub, …) is
+   added without explicit consent controls, data-deletion paths, and a
+   README privacy update in the same change.
+5. **Approval-gated actions:** the planner proposes; a human approves.
+   Execution features must keep that gate.
+6. **Conventional commits:** `feat(pios): …`, `fix(pios): …`,
+   `docs(pios): …`, `ci: …`. Merge only when checks pass.
+7. **README stays current:** if behaviour, endpoints, or run steps change,
+   update `README.md` in the same commit.
+
+## Roadmap order
+
+Demo UI → embeddings search → local-LLM planner → safe execution →
+gated connectors → merge slice learnings back into the full PIOS design.
+See `SLICE_PLAN.md` for detail.
