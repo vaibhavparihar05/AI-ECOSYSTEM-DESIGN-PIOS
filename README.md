@@ -2,7 +2,7 @@
 
 An AI-powered personal operating system (not a chatbot) designed to compound growth across career, learning, research, knowledge management, job applications, résumé optimisation, skill development, and goal planning.
 
-> **Status:** v0.2 — working local prototype. The design thesis and long-term vision documents live in this repository root; the runnable code is in [`_PIOS Project/`](_PIOS%20Project/).
+> **Status:** In progress — v0.2 working local prototype, actively developed. Not a finished product. The design thesis and long-term vision documents live in this repository root; the runnable code is in [`_PIOS Project/`](_PIOS%20Project/).
 
 ## Architecture
 
