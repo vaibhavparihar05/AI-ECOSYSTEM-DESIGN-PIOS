@@ -5,41 +5,129 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PIOS slice v0.1 — in progress</title>
 <meta name="description" content="PIOS slice: local-first personal memory + task assistant demo. Remember, search, plan, human approves. In progress.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='%232563eb'/%3E%3Ctext x='50' y='66' font-size='52' text-anchor='middle' fill='white' font-family='sans-serif'%3EP%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232563eb'/%3E%3Cstop offset='1' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='24' fill='url(%23g)'/%3E%3Ctext x='50' y='68' font-size='54' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3EP%3C/text%3E%3C/svg%3E">
 <style>
-  :root { color-scheme: light dark; --accent:#2563eb; --muted:#4b5563; --card:rgba(127,127,127,.08); }
-  * { box-sizing:border-box; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin:0; padding:1rem; line-height:1.45; }
-  main { max-width: 980px; margin: 0 auto; }
-  header p { color: var(--muted); margin-top:.25rem; }
-  .grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(280px,1fr)); gap:1rem; }
-  section { background:var(--card); border-radius:12px; padding:1rem; }
-  h1 { margin-bottom:0; } h2 { margin-top:0; font-size:1.05rem; }
-  label { display:block; font-size:.85rem; margin:.6rem 0 .2rem; }
-  input, textarea { width:100%; padding:.5rem; border-radius:8px; border:1px solid var(--muted); font:inherit; }
-  button { margin-top:.7rem; padding:.5rem .9rem; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; font:inherit; }
-  button.secondary { background:transparent; color:inherit; border:1px solid var(--muted); }
-  ul { padding-left:1.1rem; } li { margin:.45rem 0; }
-  .score, .meta { color:var(--muted); font-size:.85rem; }
-  .status { min-height:1.2em; color:var(--muted); font-size:.9rem; }
-  .wide { grid-column: 1 / -1; }
-  @media (prefers-color-scheme: dark) { :root { --muted:#d1d5db; --card:rgba(255,255,255,.08); } }
-  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
-  button { min-height:44px; }
-  .cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:1rem; }
+  :root{
+    color-scheme:light dark;
+    --bg:#f4f6fb; --surface:#ffffff; --surface-2:#eef2ff;
+    --text:#111827; --muted:#4b5563; --border:#dbe2f0;
+    --accent:#2563eb; --accent-2:#7c3aed; --accent-3:#0891b2;
+    --ok:#15803d; --warn:#b45309; --bad:#b91c1c;
+    --shadow:0 10px 30px rgba(37,99,235,.10),0 2px 8px rgba(17,24,39,.06);
+    --radius:18px;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{--bg:#0b1020;--surface:#141a2e;--surface-2:#1b2340;--text:#f3f4f6;--muted:#c3cad8;--border:#2a3352;--shadow:0 12px 32px rgba(0,0,0,.45);}
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.55}
+  main{max-width:1080px;margin:0 auto;padding:1.25rem 1rem 2.5rem}
+  /* Hero */
+  .hero{position:relative;overflow:hidden;border-radius:24px;padding:2rem 1.75rem;color:#fff;
+    background:linear-gradient(120deg,#1d4ed8 0%,#6d28d9 55%,#0e7490 115%);box-shadow:var(--shadow)}
+  .hero::after{content:"";position:absolute;inset:auto -60px -110px auto;width:320px;height:320px;border-radius:50%;
+    background:radial-gradient(circle,rgba(255,255,255,.35),rgba(255,255,255,0) 65%)}
+  .wordmark{display:flex;align-items:center;gap:.85rem;flex-wrap:wrap}
+  .logo{width:52px;height:52px;border-radius:15px;display:grid;place-items:center;font-size:1.7rem;font-weight:800;
+    background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.45);backdrop-filter:blur(4px)}
+  h1{margin:0;font-size:clamp(1.7rem,4vw,2.5rem);letter-spacing:-.02em;line-height:1.1}
+  .pill{display:inline-flex;align-items:center;gap:.4rem;padding:.28rem .75rem;border-radius:999px;font-size:.82rem;font-weight:700;
+    background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.5)}
+  .pill::before{content:"";width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 0 4px rgba(74,222,128,.3)}
+  .hero p{max-width:44rem;margin:.85rem 0 0;color:#eef2ff;font-size:1.02rem}
+  .flow{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1.1rem;position:relative;z-index:1}
+  .flow span{padding:.4rem .8rem;border-radius:999px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);font-size:.88rem;font-weight:600}
+  .flow i{align-self:center;font-style:normal;opacity:.85}
+  .status{min-height:1.4em;margin:.9rem .2rem 0;color:var(--muted);font-size:.93rem;font-weight:600}
+  /* Stats */
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1rem;margin:1.1rem 0}
+  .stat{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1rem 1.1rem;box-shadow:var(--shadow);
+    transition:transform .18s ease,box-shadow .18s ease}
+  .stat:hover{transform:translateY(-3px)}
+  .stat .num{font-size:2rem;font-weight:800;letter-spacing:-.03em;line-height:1;
+    background:linear-gradient(90deg,var(--accent),var(--accent-2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .stat .lbl{color:var(--muted);font-size:.86rem;font-weight:600;margin-top:.35rem}
+  .stat .sub{color:var(--muted);font-size:.8rem;margin-top:.25rem}
+  /* Cards */
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:1rem}
+  section.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1.2rem;box-shadow:var(--shadow)}
+  .wide{grid-column:1/-1}
+  h2{margin:0 0 .35rem;font-size:1.12rem;letter-spacing:-.01em;display:flex;align-items:center;gap:.55rem}
+  h2 .ic{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;color:#fff}
+  .ic.blue{background:linear-gradient(135deg,var(--accent),var(--accent-3))}
+  .ic.violet{background:linear-gradient(135deg,var(--accent-2),#db2777)}
+  .ic.teal{background:linear-gradient(135deg,#0f766e,var(--accent-3))}
+  .ic.amber{background:linear-gradient(135deg,#d97706,#dc2626)}
+  .hint{color:var(--muted);font-size:.9rem;margin:.2rem 0 .6rem}
+  label{display:block;font-size:.86rem;font-weight:600;margin:.75rem 0 .3rem}
+  input,textarea{width:100%;padding:.65rem .75rem;border-radius:11px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);font:inherit;
+    transition:border-color .15s ease,box-shadow .15s ease}
+  input:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 4px rgba(37,99,235,.18);outline:none}
+  button{min-height:44px;margin-top:.85rem;padding:.55rem 1.05rem;border:0;border-radius:11px;cursor:pointer;font:inherit;font-weight:700;color:#fff;
+    background:linear-gradient(120deg,var(--accent),var(--accent-2));box-shadow:0 6px 16px rgba(99,102,241,.35);
+    transition:transform .15s ease,box-shadow .15s ease,filter .15s ease}
+  button:hover{transform:translateY(-1px);filter:brightness(1.07)}
+  button:active{transform:translateY(0)}
+  button.secondary{background:transparent;color:var(--text);border:1.5px solid var(--border);box-shadow:none}
+  button.approve{background:linear-gradient(120deg,#16a34a,#0f766e);box-shadow:0 6px 16px rgba(22,163,74,.3)}
+  button.reject{background:transparent;color:var(--bad);border:1.5px solid var(--bad);box-shadow:none}
+  :focus-visible{outline:3px solid var(--accent-3);outline-offset:2px}
+  /* Lists */
+  ul{list-style:none;margin:.6rem 0 0;padding:0}
+  li{padding:.7rem .85rem;margin:.55rem 0;border:1px solid var(--border);border-radius:13px;background:var(--surface-2);
+    animation:rise .25s ease both}
+  @keyframes rise{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+  .title{font-weight:700}
+  .meta{color:var(--muted);font-size:.86rem;margin-top:.15rem}
+  .chip{display:inline-block;padding:.12rem .6rem;border-radius:999px;font-size:.76rem;font-weight:800;letter-spacing:.02em;vertical-align:middle}
+  .chip.todo{background:#dbeafe;color:#1e40af}.chip.doing{background:#fef3c7;color:#92400e}
+  .chip.done{background:#dcfce7;color:#166534}.chip.dropped{background:#fee2e2;color:#991b1b}
+  .chip.note{background:#ede9fe;color:#5b21b6}.chip.task{background:#cffafe;color:#155e75}
+  .chip.tag{background:var(--surface);color:var(--muted);border:1px solid var(--border);font-weight:600}
+  .bar{height:8px;border-radius:999px;background:var(--border);margin-top:.5rem;overflow:hidden}
+  .bar>div{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent-3),var(--accent),var(--accent-2));transition:width .4s ease}
+  .empty{text-align:center;color:var(--muted);padding:1.1rem .8rem;border-style:dashed;background:transparent}
+  .empty svg{display:block;margin:0 auto .5rem;opacity:.75}
+  .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:1.1rem}
+  h3{margin:.4rem 0 0;font-size:.98rem}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+  .row button{margin-top:0}
+  .actions{display:flex;gap:.6rem;flex-wrap:wrap}
+  .actions button{margin-top:.6rem}
+  footer{margin-top:1.6rem;padding-top:1.1rem;border-top:1px solid var(--border);color:var(--muted);font-size:.9rem;
+    display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+  footer a{color:var(--accent);font-weight:700}
+  @media (max-width:560px){.hero{padding:1.4rem 1.15rem}main{padding:.8rem .7rem 2rem}section.card{padding:1rem}}
 </style>
 </head>
 <body>
 <main>
-  <header>
-    <h1>PIOS slice v0.1 — in progress</h1>
-    <p>Personal memory + task assistant. Local-first demo: remember → search → plan → human approves. Nothing is executed automatically.</p>
-    <p class="status" id="status" role="status"></p>
+  <header class="hero">
+    <div class="wordmark">
+      <div class="logo" aria-hidden="true">P</div>
+      <h1>PIOS slice v0.1</h1>
+      <span class="pill">in progress</span>
+    </div>
+    <p>Personal memory + task assistant. Local-first demo — your notes and tasks stay on this machine, and nothing is executed automatically.</p>
+    <div class="flow" aria-label="How PIOS works">
+      <span>Remember</span><i aria-hidden="true">→</i><span>Search</span><i aria-hidden="true">→</i>
+      <span>Plan</span><i aria-hidden="true">→</i><span>Human approves</span>
+    </div>
   </header>
+  <p class="status" id="status" role="status" aria-live="polite"></p>
+
+  <div class="stats" aria-label="Your memory at a glance">
+    <div class="stat"><div class="num" id="stat-notes">–</div><div class="lbl">Notes in memory</div></div>
+    <div class="stat"><div class="num" id="stat-tasks">–</div><div class="lbl">Tasks tracked</div><div class="sub" id="stat-tasks-sub"></div></div>
+    <div class="stat"><div class="num" id="stat-pending">–</div><div class="lbl">Pending approvals</div><div class="sub">Waiting for your decision</div></div>
+  </div>
 
   <div class="grid">
-    <section>
-      <h2>Add a note</h2>
+    <section class="card">
+      <h2><span class="ic blue" aria-hidden="true">✎</span>Add a note</h2>
+      <p class="hint">Capture something PIOS should remember.</p>
       <form id="note-form">
         <label for="note-title">Title</label>
         <input id="note-title" required maxlength="200" placeholder="Interview prep">
@@ -51,8 +139,9 @@
       </form>
     </section>
 
-    <section>
-      <h2>Add a task</h2>
+    <section class="card">
+      <h2><span class="ic teal" aria-hidden="true">✓</span>Add a task</h2>
+      <p class="hint">Track what needs doing next.</p>
       <form id="task-form">
         <label for="task-title">Title</label>
         <input id="task-title" required maxlength="200" placeholder="Apply to backend roles">
@@ -64,8 +153,9 @@
       </form>
     </section>
 
-    <section>
-      <h2>Search your memory</h2>
+    <section class="card">
+      <h2><span class="ic violet" aria-hidden="true">⌕</span>Search your memory</h2>
+      <p class="hint">Ranked results across notes and tasks.</p>
       <form id="search-form">
         <label for="search-q">Query</label>
         <input id="search-q" required placeholder="spring boot roles">
@@ -74,135 +164,178 @@
       <ul id="search-results" aria-live="polite"></ul>
     </section>
 
-    <section>
-      <h2>Plan next actions</h2>
+    <section class="card">
+      <h2><span class="ic amber" aria-hidden="true">✦</span>Plan next actions</h2>
+      <p class="hint">Proposals wait below for your approval. Approving only records your decision — execution is roadmap, not built.</p>
       <form id="plan-form">
         <label for="plan-goal">Goal</label>
         <input id="plan-goal" required minlength="3" placeholder="Apply for backend job roles">
         <button type="submit">Propose actions</button>
       </form>
-      <p class="meta">Proposals wait below for your approval. Approving only records your decision — execution is roadmap, not built.</p>
     </section>
 
-    <section class="wide">
-      <h2>Your memory</h2>
-      <button type="button" class="secondary" id="refresh-memory">Refresh</button>
+    <section class="card wide">
+      <div class="row"><h2><span class="ic blue" aria-hidden="true">▦</span>Your memory</h2>
+      <button type="button" class="secondary" id="refresh-memory">Refresh</button></div>
       <div class="cols">
         <div><h3>Notes</h3><ul id="notes-list" aria-live="polite"></ul></div>
         <div><h3>Tasks</h3><ul id="tasks-list" aria-live="polite"></ul></div>
       </div>
     </section>
 
-    <section class="wide">
-      <h2>Pending approvals</h2>
-      <button type="button" class="secondary" id="refresh-approvals">Refresh</button>
+    <section class="card wide">
+      <div class="row"><h2><span class="ic amber" aria-hidden="true">⚑</span>Pending approvals</h2>
+      <button type="button" class="secondary" id="refresh-approvals">Refresh</button></div>
+      <p class="hint">You are always the final decision-maker. Nothing runs without your yes.</p>
       <ul id="approvals" aria-live="polite"></ul>
     </section>
   </div>
+
+  <footer>
+    <span>PIOS — Personal Intelligence Operating System · slice v0.1, in progress · local-first, no external calls</span>
+    <span><a href="../../README.md">README</a> · <a href="../../CHANGELOG.md">Changelog</a> · <a href="../../INSTRUCTIONS.md">Instructions</a></span>
+  </footer>
 </main>
 <script>
 "use strict";
 const statusEl = document.getElementById("status");
-function setStatus(msg) { statusEl.textContent = msg; }
-async function api(path, options) {
-  const res = await fetch(path, Object.assign({headers: {"content-type": "application/json"}}, options || {}));
-  if (!res.ok) {
+function setStatus(msg){ statusEl.textContent = msg; }
+async function api(path, options){
+  const res = await fetch(path, Object.assign({headers:{"content-type":"application/json"}}, options||{}));
+  if(!res.ok){
     let detail = res.status;
-    try { const body = await res.json(); if (body.detail) detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail); } catch (e) {}
+    try{ const b = await res.json(); if(b.detail) detail = typeof b.detail==="string" ? b.detail : JSON.stringify(b.detail); }catch(e){}
     throw new Error(path + " failed: " + detail);
   }
-  return res.status === 204 ? null : res.json();
+  return res.status===204 ? null : res.json();
 }
-function item(text, meta) {
-  const li = document.createElement("li");
-  li.textContent = text;
-  if (meta) {
-    const span = document.createElement("span");
-    span.className = "meta"; span.textContent = " — " + meta;
-    li.appendChild(span);
-  }
+function el(tag, cls, text){
+  const n = document.createElement(tag);
+  if(cls) n.className = cls;
+  if(text != null) n.textContent = text;
+  return n;
+}
+function chip(text, cls){ return el("span","chip "+cls,text); }
+function emptyState(msg){
+  const li = el("li","empty");
+  li.insertAdjacentHTML("afterbegin",
+    '<svg width="44" height="44" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="5 5"/><circle cx="24" cy="24" r="5" fill="currentColor"/></svg>');
+  li.appendChild(el("div",null,msg));
   return li;
 }
-document.getElementById("note-form").addEventListener("submit", async (e) => {
+function card(title, meta){
+  const li = el("li");
+  li.appendChild(el("div","title",title));
+  if(meta) li.appendChild(el("div","meta",meta));
+  return li;
+}
+document.getElementById("note-form").addEventListener("submit", async (e)=>{
   e.preventDefault();
-  const tags = document.getElementById("note-tags").value.split(",").map(s => s.trim()).filter(Boolean);
-  try {
-    await api("/notes", {method: "POST", body: JSON.stringify({
-      title: document.getElementById("note-title").value,
-      body: document.getElementById("note-body").value, tags})});
+  const tags = document.getElementById("note-tags").value.split(",").map(s=>s.trim()).filter(Boolean);
+  try{
+    await api("/notes",{method:"POST",body:JSON.stringify({
+      title:document.getElementById("note-title").value,
+      body:document.getElementById("note-body").value,tags})});
     e.target.reset(); setStatus("Note saved to local memory."); loadMemory();
-  } catch (err) { setStatus(String(err)); }
+  }catch(err){ setStatus(String(err)); }
 });
-document.getElementById("task-form").addEventListener("submit", async (e) => {
+document.getElementById("task-form").addEventListener("submit", async (e)=>{
   e.preventDefault();
   const due = document.getElementById("task-due").value;
-  try {
-    await api("/tasks", {method: "POST", body: JSON.stringify({
-      title: document.getElementById("task-title").value,
-      detail: document.getElementById("task-detail").value,
-      due_date: due || null})});
+  try{
+    await api("/tasks",{method:"POST",body:JSON.stringify({
+      title:document.getElementById("task-title").value,
+      detail:document.getElementById("task-detail").value,
+      due_date:due||null})});
     e.target.reset(); setStatus("Task saved."); loadMemory();
-  } catch (err) { setStatus(String(err)); }
+  }catch(err){ setStatus(String(err)); }
 });
-document.getElementById("search-form").addEventListener("submit", async (e) => {
+document.getElementById("search-form").addEventListener("submit", async (e)=>{
   e.preventDefault();
   const q = document.getElementById("search-q").value;
   const list = document.getElementById("search-results");
   list.replaceChildren();
-  try {
-    const hits = await api("/search?q=" + encodeURIComponent(q));
-    if (!hits.length) list.appendChild(item("No matches in memory yet."));
-    hits.forEach(h => list.appendChild(item(h.title, h.kind + " · score " + h.score.toFixed(3) + " · " + h.snippet)));
-  } catch (err) { setStatus(String(err)); }
-});
-async function loadApprovals() {
-  const list = document.getElementById("approvals");
-  list.replaceChildren();
-  try {
-    const pending = await api("/approvals?status=pending");
-    if (!pending.length) list.appendChild(item("No pending proposals. Plan something above."));
-    pending.forEach(p => {
-      const li = item(p.action, p.rationale);
-      [["Approve", "approve"], ["Reject", "reject"]].forEach(([label, verb]) => {
-        const btn = document.createElement("button");
-        btn.type = "button"; btn.textContent = label;
-        if (verb === "reject") btn.className = "secondary";
-        btn.addEventListener("click", async () => {
-          try {
-            await api("/approvals/" + p.id + "/" + verb, {method: "POST"});
-            setStatus("Proposal " + verb + "d. Nothing was executed.");
-            loadApprovals();
-          } catch (err) { setStatus(String(err)); }
-        });
-        li.appendChild(document.createTextNode(" "));
-        li.appendChild(btn);
-      });
+  try{
+    const hits = await api("/search?q="+encodeURIComponent(q));
+    if(!hits.length) list.appendChild(emptyState("No matches in memory yet. Try different words, or add a note first."));
+    hits.forEach(h=>{
+      const li = card(h.title, h.snippet);
+      li.querySelector(".title").appendChild(document.createTextNode(" "));
+      li.querySelector(".title").appendChild(chip(h.kind, h.kind));
+      const pct = Math.max(4, Math.min(100, Math.round(h.score*100)));
+      const bar = el("div","bar"); const fill = el("div");
+      fill.style.width = pct+"%"; bar.appendChild(fill);
+      bar.setAttribute("role","img");
+      bar.setAttribute("aria-label","Relevance score "+h.score.toFixed(3));
+      li.appendChild(bar);
+      li.appendChild(el("div","meta","score "+h.score.toFixed(3)));
       list.appendChild(li);
     });
-  } catch (err) { setStatus(String(err)); }
+  }catch(err){ setStatus(String(err)); }
+});
+async function loadApprovals(){
+  const list = document.getElementById("approvals");
+  list.replaceChildren();
+  try{
+    const pending = await api("/approvals?status=pending");
+    document.getElementById("stat-pending").textContent = pending.length;
+    if(!pending.length) list.appendChild(emptyState("No pending proposals. Plan something above and it will wait here for your yes."));
+    pending.forEach(p=>{
+      const li = card(p.action, p.rationale);
+      const actions = el("div","actions");
+      [["Approve","approve"],["Reject","reject"]].forEach(([label,verb])=>{
+        const btn = el("button",verb,label); btn.type="button";
+        btn.addEventListener("click", async ()=>{
+          try{
+            await api("/approvals/"+p.id+"/"+verb,{method:"POST"});
+            setStatus("Proposal "+verb+"d. Nothing was executed.");
+            loadApprovals();
+          }catch(err){ setStatus(String(err)); }
+        });
+        actions.appendChild(btn);
+      });
+      li.appendChild(actions);
+      list.appendChild(li);
+    });
+  }catch(err){ setStatus(String(err)); }
 }
-document.getElementById("plan-form").addEventListener("submit", async (e) => {
+document.getElementById("plan-form").addEventListener("submit", async (e)=>{
   e.preventDefault();
-  try {
-    const data = await api("/plan", {method: "POST", body: JSON.stringify({
-      goal: document.getElementById("plan-goal").value})});
-    setStatus(data.proposals.length + " proposal(s) created — all pending your approval.");
+  try{
+    const data = await api("/plan",{method:"POST",body:JSON.stringify({
+      goal:document.getElementById("plan-goal").value})});
+    setStatus(data.proposals.length+" proposal(s) created — all pending your approval.");
     loadApprovals();
-  } catch (err) { setStatus(String(err)); }
+  }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("refresh-approvals").addEventListener("click", loadApprovals);
-async function loadMemory() {
+async function loadMemory(){
   const notesEl = document.getElementById("notes-list");
   const tasksEl = document.getElementById("tasks-list");
-  try {
-    const [notes, tasks] = await Promise.all([api("/notes"), api("/tasks")]);
+  try{
+    const [notes,tasks] = await Promise.all([api("/notes"),api("/tasks")]);
+    document.getElementById("stat-notes").textContent = notes.length;
+    document.getElementById("stat-tasks").textContent = tasks.length;
+    const by = {};
+    tasks.forEach(t=>{ by[t.status]=(by[t.status]||0)+1; });
+    document.getElementById("stat-tasks-sub").textContent =
+      Object.keys(by).sort().map(k=>by[k]+" "+k).join(" · ");
     notesEl.replaceChildren();
-    if (!notes.length) notesEl.appendChild(item("No notes yet. Add one above or run the demo seed."));
-    notes.slice(0, 8).forEach(n => notesEl.appendChild(item(n.title, (n.tags || []).join(", "))));
+    if(!notes.length) notesEl.appendChild(emptyState("No notes yet. Add one above or run the demo seed."));
+    notes.slice(0,8).forEach(n=>{
+      const li = card(n.title, null);
+      (n.tags||[]).forEach(t=>{ li.appendChild(chip(t,"tag")); li.appendChild(document.createTextNode(" ")); });
+      notesEl.appendChild(li);
+    });
     tasksEl.replaceChildren();
-    if (!tasks.length) tasksEl.appendChild(item("No tasks yet. Add one above or run the demo seed."));
-    tasks.slice(0, 8).forEach(task => tasksEl.appendChild(item(task.title, task.status + (task.due_date ? " · due " + task.due_date : ""))));
-  } catch (err) { setStatus(String(err)); }
+    if(!tasks.length) tasksEl.appendChild(emptyState("No tasks yet. Add one above or run the demo seed."));
+    tasks.slice(0,8).forEach(t=>{
+      const li = card(t.title, t.due_date ? "due "+t.due_date : null);
+      li.querySelector(".title").appendChild(document.createTextNode(" "));
+      li.querySelector(".title").appendChild(chip(t.status,t.status));
+      tasksEl.appendChild(li);
+    });
+  }catch(err){ setStatus(String(err)); }
 }
 document.getElementById("refresh-memory").addEventListener("click", loadMemory);
 loadMemory();

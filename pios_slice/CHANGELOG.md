@@ -4,6 +4,25 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-24 — UI richness: polished product-feel demo
+
+- **Commit:** recorded after push.
+- **What:** `app/static/index.html` redesigned (still vanilla JS/CSS, zero
+  external assets): gradient hero with PIOS wordmark, in-progress status
+  pill and Remember → Search → Plan → Human approves flow; live stat
+  cards (notes, tasks by status, pending approvals) computed from the
+  real API; card layout with soft shadows, gradient icon tiles and
+  buttons, colour-coded status/tag/kind chips, relevance score bars on
+  search results, SVG empty states, micro-interactions with
+  reduced-motion support, dark/light aware, footer doc links.
+  Screenshots in `docs/screenshots/` regenerated from the seeded app.
+- **Why:** Vaibhav asked for a more appealing, richer UI so the demo
+  feels like a product, not a form page.
+- **Tests/CI:** 10 pytest tests passed locally; screenshots captured with
+  headless Chrome against a seeded local run (search + plan driven) and
+  visually checked. CI result recorded after push.
+- **Next:** Embeddings search; demo GIF; live-demo hosting decision.
+
 ## 2026-12-24 — Polish: screenshots + recruiter weak-point fixes
 
 - **Commit:** recorded after push.
