@@ -1,7 +1,7 @@
 """PIOS killer slice API — personal memory + task assistant.
 
 Status: in progress. Local-first demo slice of the PIOS vision:
-notes/tasks memory, TF-IDF search, rule-based planner whose proposals
+notes/tasks memory, hybrid lexical search, rule-based planner whose proposals
 wait for human approval. No external calls, no connectors, no execution.
 """
 from __future__ import annotations

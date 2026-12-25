@@ -268,7 +268,9 @@ document.getElementById("search-form").addEventListener("submit", async (e)=>{
       bar.setAttribute("role","img");
       bar.setAttribute("aria-label","Relevance score "+h.score.toFixed(3));
       li.appendChild(bar);
-      li.appendChild(el("div","meta","score "+h.score.toFixed(3)));
+      const breakdown = (typeof h.word_score === "number" && typeof h.char_score === "number")
+        ? " · word "+h.word_score.toFixed(3)+" · char "+h.char_score.toFixed(3) : "";
+      li.appendChild(el("div","meta","score "+h.score.toFixed(3)+breakdown));
       list.appendChild(li);
     });
   }catch(err){ setStatus(String(err)); }

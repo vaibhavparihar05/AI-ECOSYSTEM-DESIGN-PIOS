@@ -62,6 +62,52 @@ def test_search_ranks_relevant_first(client):
     assert client.get("/search", params={"q": "zzzzqqqq"}).json() == []
 
 
+def test_hybrid_search_partial_and_morphological_matches(client):
+    # Pure word TF-IDF would miss both queries below: neither "springboot"
+    # nor "applying" appears as a token in the stored text.
+    client.post("/notes", json={"title": "Java interview prep",
+                                "body": "Spring Boot JWT security questions"})
+    client.post("/tasks", json={"title": "Apply to backend roles",
+                                "detail": "Pune first, tailor resume"})
+    client.post("/notes", json={"title": "Cooking", "body": "rice and dal recipe"})
+
+    hits = client.get("/search", params={"q": "springboot"}).json()
+    assert hits and hits[0]["title"] == "Java interview prep"
+    assert hits[0]["word_score"] == 0
+    assert hits[0]["char_score"] > 0
+    assert hits[0]["score"] > 0
+
+    hits = client.get("/search", params={"q": "applying"}).json()
+    assert hits and hits[0]["title"] == "Apply to backend roles"
+    assert hits[0]["word_score"] == 0
+    assert hits[0]["char_score"] > 0
+
+
+def test_hybrid_search_ranking_and_empty_query():
+    from app.search import rank
+
+    docs = [
+        {"kind": "note", "id": 1, "title": "Java interview prep",
+         "text": "Spring Boot JWT security questions"},
+        {"kind": "note", "id": 2, "title": "Cooking",
+         "text": "rice and dal recipe"},
+        {"kind": "task", "id": 3, "title": "Revise Spring Boot",
+         "text": "security filter chain"},
+    ]
+    # Exact matches still rank first, with an additive score breakdown.
+    hits = rank("spring boot security", docs)
+    assert hits[0]["title"] in {"Java interview prep", "Revise Spring Boot"}
+    assert all(h["word_score"] > 0 and h["char_score"] > 0 for h in hits)
+    assert all(abs(h["score"] - (0.65 * h["word_score"]
+                                  + 0.35 * h["char_score"])) < 0.001
+               for h in hits)
+    # Empty / whitespace / stopword-only queries return nothing.
+    assert rank("", docs) == []
+    assert rank("   ", docs) == []
+    assert rank("the and of", docs) == []
+    assert rank("spring boot", []) == []
+
+
 def test_plan_creates_pending_approvals_only(client):
     client.post("/notes", json={"title": "Job hunt", "body": "backend roles in Pune"})
     r = client.post("/plan", json={"goal": "Apply for backend job roles"})

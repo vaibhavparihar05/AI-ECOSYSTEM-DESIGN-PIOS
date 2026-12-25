@@ -34,7 +34,7 @@ this slice proves the core loop — remember → search → plan → human
 approves — as small, tested, runnable software: layered FastAPI,
 SQLite storage, ranking search, an approval gate, Docker, pytest and
 CI. It is deliberately honest about its limits (rule-based planner,
-TF-IDF search, no connectors yet) and documents every update in
+hybrid lexical search, no connectors yet) and documents every update in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What it does
@@ -42,9 +42,14 @@ TF-IDF search, no connectors yet) and documents every update in
 - **Memory:** create/list/delete notes (with tags) and tasks
   (`todo → doing → done / dropped`, optional due date).
 - **Search:** `GET /search?q=...` ranks notes + tasks with pure-Python
-  TF-IDF/cosine similarity. No API keys, no network calls. The ranking
-  interface is small on purpose so real embeddings (sentence-transformers
-  or ChromaDB, as in the PIOS v0.2 prototype) can replace it later.
+  **hybrid lexical search**: word TF-IDF/cosine (65%) plus character
+  3-5-gram TF-IDF/cosine (35%), so partial/morphological matches rank
+  too — `springboot` finds "Spring Boot", `applying` finds "apply".
+  Each hit includes the combined `score` plus a `word_score` /
+  `char_score` breakdown. No API keys, no network calls. This is still
+  lexical, not semantic: true embeddings (sentence-transformers or
+  ChromaDB, as in the PIOS v0.2 prototype) remain roadmap, behind the
+  same small `rank()` interface.
 - **Planner:** `POST /plan` with a goal returns proposed next actions.
   It is **rule-based, honestly labelled — not an LLM**. It combines
   keyword rules with related items found in your own memory.
@@ -65,7 +70,7 @@ this slice proves the core loop — remember → search → plan → human
 approves — as small, tested, runnable software: layered FastAPI,
 SQLite storage, ranking search, an approval gate, Docker, pytest and
 CI. It is deliberately honest about its limits (rule-based planner,
-TF-IDF search, no connectors yet) and documents every update in
+hybrid lexical search, no connectors yet) and documents every update in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What it does not do (yet)
@@ -82,7 +87,7 @@ TF-IDF search, no connectors yet) and documents every update in
 flowchart LR
     U[You] -->|notes / tasks| API[FastAPI app]
     API --> DB[(SQLite<br/>local file)]
-    API --> S[TF-IDF search]
+    API --> S[Hybrid lexical search]
     API --> P[Rule-based planner]
     P -->|proposals| A{Approval queue<br/>pending}
     A -->|approve / reject| U
@@ -200,7 +205,8 @@ headers.
 
 ## Roadmap
 
-1. Embeddings-backed search behind the existing `rank()` interface.
+1. Embeddings-backed search behind the existing `rank()` interface
+   (current search is hybrid lexical: word + character n-gram TF-IDF).
 2. Optional LLM planner (local Ollama first) behind the same approval gate.
 3. Richer UI over this API (current page is a minimal demo) and a
    short demo GIF; screenshots already live in `docs/screenshots/`.

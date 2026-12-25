@@ -72,6 +72,9 @@ class SearchHit(BaseModel):
     title: str
     snippet: str
     score: float
+    # Additive hybrid-search breakdown (word TF-IDF + character n-grams).
+    word_score: float = 0.0
+    char_score: float = 0.0
 
 
 class PlanRequest(BaseModel):

@@ -4,6 +4,27 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-25 — Hybrid lexical search (word + character n-grams)
+
+- **Commit:** recorded after push.
+- **What:** `app/search.py` upgraded from word-only TF-IDF to a hybrid
+  lexical ranker: word TF-IDF/cosine (65%) + character 3-5-gram
+  TF-IDF/cosine over the joined token stream (35%), so partial and
+  morphological matches rank — "springboot" finds "Spring Boot",
+  "applying" finds "apply". Hits now carry additive `word_score` /
+  `char_score` breakdown fields (API shape otherwise unchanged; UI shows
+  the breakdown). Char-only hits must clear a small threshold so shared
+  suffixes alone do not surface unrelated documents. README search
+  description updated honestly: hybrid lexical, true embeddings still
+  roadmap behind the same `rank()` interface.
+- **Why:** Exact-token search missed natural query variants; hybrid
+  lexical ranking fixes that offline, with no external embeddings API.
+- **Tests/CI:** 12 pytest tests passed locally (10 existing + hybrid
+  partial/morphological matches via API + ranking/breakdown/empty-query
+  unit tests). CI result recorded after push.
+- **Next:** Embeddings search behind `rank()`; demo GIF; live-demo
+  hosting decision.
+
 ## 2026-12-24 — UI richness: polished product-feel demo
 
 - **Commit:** recorded after push.
