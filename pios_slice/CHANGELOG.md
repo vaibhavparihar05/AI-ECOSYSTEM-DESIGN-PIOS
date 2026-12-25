@@ -6,7 +6,7 @@ claims what was actually built and verified.
 
 ## 2026-12-25 — Hybrid lexical search (word + character n-grams)
 
-- **Commit:** recorded after push.
+- **Commit:** [`3d4de5e`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/3d4de5ef3a34a9a073063a77774a99cc9278f060)
 - **What:** `app/search.py` upgraded from word-only TF-IDF to a hybrid
   lexical ranker: word TF-IDF/cosine (65%) + character 3-5-gram
   TF-IDF/cosine over the joined token stream (35%), so partial and
@@ -21,13 +21,19 @@ claims what was actually built and verified.
   lexical ranking fixes that offline, with no external embeddings API.
 - **Tests/CI:** 12 pytest tests passed locally (10 existing + hybrid
   partial/morphological matches via API + ranking/breakdown/empty-query
-  unit tests). CI result recorded after push.
+  unit tests). GitHub CI run
+  [51736333826](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/actions/runs/51736333826)
+  **success**; CodeQL run
+  [51736333611](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/actions/runs/51736333611)
+  **success**.
 - **Next:** Embeddings search behind `rank()`; demo GIF; live-demo
   hosting decision.
 
 ## 2026-12-24 — UI richness: polished product-feel demo
 
-- **Commit:** recorded after push.
+- **Commits:** [`aed30ac`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/aed30ac70a3d29c9229e6e6b4dfe4205166c39a5)
+  (rich UI), [`2788fc4`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/2788fc4bf106fe554c8a68a8affd393d4cab8316)
+  (refreshed screenshots)
 - **What:** `app/static/index.html` redesigned (still vanilla JS/CSS, zero
   external assets): gradient hero with PIOS wordmark, in-progress status
   pill and Remember → Search → Plan → Human approves flow; live stat
@@ -41,12 +47,16 @@ claims what was actually built and verified.
   feels like a product, not a form page.
 - **Tests/CI:** 10 pytest tests passed locally; screenshots captured with
   headless Chrome against a seeded local run (search + plan driven) and
-  visually checked. CI result recorded after push.
+  visually checked. GitHub CI run
+  [51635376466](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/actions/runs/51635376466)
+  **success**.
 - **Next:** Embeddings search; demo GIF; live-demo hosting decision.
 
 ## 2026-12-24 — Polish: screenshots + recruiter weak-point fixes
 
-- **Commit:** recorded after push.
+- **Commits:** [`811922e`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/811922eedf81dd00697632284345aac2284cf124)
+  (weak-point sweep), [`fa4370c`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/fa4370c9ec55e649615b358db8c50c872e3b3da6)
+  (screenshots)
 - **What:** New `docs/screenshots/` with three **real** captures of the
   seeded demo UI (overview, search results, plan approvals) plus a
   README explaining/regenerating them; main README now opens with CI
@@ -63,14 +73,19 @@ claims what was actually built and verified.
   UI, weak validation, missing accessibility basics.
 - **Tests/CI:** 10 pytest tests passed locally (8 existing + validation/
   404s + health/security headers); screenshots captured with headless
-  Chrome against a seeded local run and visually checked. CI result
-  recorded after push.
+  Chrome against a seeded local run and visually checked. GitHub CI run
+  [51624777200](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/actions/runs/51624777200)
+  **success**.
 - **Next:** Embeddings search; demo GIF; live-demo hosting decision.
 
 ## 2026-12-24 — Increment #2: demo UI + seed + docs discipline
 
-- **Commits:** docs `5d3ab49` (this changelog + `INSTRUCTIONS.md`);
-  increment #2 commit recorded in the following entry once pushed.
+- **Commits:** docs [`5d3ab49`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/5d3ab492a85d74826529e532713da2750c41863b)
+  (this changelog + `INSTRUCTIONS.md`);
+  [`5d7f543`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/5d7f543a3ab49af485bfe928f1e1593590cf3c98)
+  (demo UI + seed script);
+  [`99565c7`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/99565c7bba111a7b68b59e23091491fa24d55f2e)
+  (root README links the slice)
 - **What:** Single-page demo UI at `GET /` (vanilla JS, zero external
   assets; add note/task, scored search, plan, approve/reject pending
   proposals), `scripts/seed_demo.py` (5 demo notes + 5 demo tasks,
@@ -81,9 +96,8 @@ claims what was actually built and verified.
   update authentic and traceable.
 - **Tests/CI:** 8 pytest tests passed locally (6 existing + UI route +
   seed); live smoke test: seed inserted 5/5, re-run skipped, UI 200,
-  search returned ranked hits. CI result recorded after push.
-- **Next:** Verify CI green; root README links the slice; embeddings
-  search is the next roadmap slice.
+  search returned ranked hits.
+- **Next:** Embeddings search is the next roadmap slice.
 
 ## 2026-12-24 — Killer slice v0.1 + CI
 
