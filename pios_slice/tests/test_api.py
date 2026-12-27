@@ -726,3 +726,273 @@ def test_recurrence_migration_and_export_import(tmp_path):
         bad = {"schema_version": 1, "tasks": [
             {"title": "Broken", "recurrence": "daily"}]}
         assert fresh.post("/import", json=bad).status_code == 422
+
+
+def _seed_weekly_store(tmp_path):
+    """Store with deterministic timestamps in the week Mon 2026-12-21
+    to Sun 2026-12-27 (reference date 2026-12-27, a Sunday)."""
+    store = Store(str(tmp_path / "weekly.db"))
+    store.add_note("Week note", "spring boot", ["career"],
+                   created_at="2026-12-21T09:00:00+00:00")
+    store.add_note("Midweek note", "sql joins", ["learning"],
+                   created_at="2026-12-23T09:00:00+00:00")
+    store.add_note("Old note", "before the week", [],
+                   created_at="2026-12-01T09:00:00+00:00")
+    # Created before the week, completed inside it.
+    store.add_task("Finish resume", "", "done", "2026-12-22",
+                   ["career"], created_at="2026-12-20T09:00:00+00:00",
+                   completed_at="2026-12-22T18:00:00+00:00")
+    # Created and completed inside the week.
+    store.add_task("Mock interview", "", "done", "2026-12-27",
+                   ["career", "interview"],
+                   created_at="2026-12-22T10:00:00+00:00",
+                   completed_at="2026-12-27T11:00:00+00:00")
+    # Overdue before the week and still open: carried.
+    store.add_task("Carried overdue", "", "doing", "2026-12-18",
+                   ["urgent"], created_at="2026-12-15T09:00:00+00:00")
+    # Next-week and far-future open tasks.
+    store.add_task("Apply Monday", "", "todo", "2026-12-28",
+                   ["career"], created_at="2026-12-24T09:00:00+00:00")
+    store.add_task("Far future", "", "todo", "2027-01-20",
+                   ["urgent"], created_at="2026-12-24T10:00:00+00:00")
+    # Legacy done task: completion date unknown, must not be guessed.
+    legacy = store.add_task("Legacy done", "", "done", "2026-12-10", [],
+                            created_at="2026-12-10T09:00:00+00:00")
+    store._conn.execute("UPDATE tasks SET completed_at=NULL WHERE id=?",
+                        (legacy["id"],))
+    store._conn.commit()
+    # Approvals: approved + rejected decided in week, one pending.
+    a1 = store.add_approval("Apply for jobs", "Draft checklist", "r",
+                            created_at="2026-12-22T12:00:00+00:00")
+    store.decide_approval(a1["id"], "approved",
+                          decided_at="2026-12-23T12:00:00+00:00")
+    a2 = store.add_approval("Learn Docker", "Study plan", "r",
+                            created_at="2026-12-24T12:00:00+00:00")
+    store.decide_approval(a2["id"], "rejected",
+                          decided_at="2026-12-25T12:00:00+00:00")
+    store.add_approval("Build PIOS", "Define slice", "r",
+                       created_at="2026-12-26T12:00:00+00:00")
+    return store
+
+
+def test_weekly_review_counts_completed_created_decisions(tmp_path):
+    app = create_app(_seed_weekly_store(tmp_path))
+    with TestClient(app) as c:
+        r = c.get("/review/weekly", params={"date": "2026-12-27"})
+        assert r.status_code == 200
+        data = r.json()
+    # Week resolves to Monday-Sunday containing the reference date;
+    # a midweek reference resolves to the same week.
+    assert data["week_start"] == "2026-12-21"
+    assert data["week_end"] == "2026-12-27"
+    assert data["summary"] == {
+        "completed": 2, "notes_created": 2, "tasks_created": 3,
+        "approvals_created": 3, "approvals_approved": 1,
+        "approvals_rejected": 1, "overdue_carried": 1,
+        "open_tasks": 3, "pending_approvals": 1,
+        "completed_unknown_date": 1, "decided_unknown_date": 0,
+    }
+    assert [t["title"] for t in data["completed_tasks"]] == [
+        "Finish resume", "Mock interview"]
+    assert [n["title"] for n in data["created"]["notes"]] == [
+        "Week note", "Midweek note"]
+    assert {t["title"] for t in data["created"]["tasks"]} == {
+        "Mock interview", "Apply Monday", "Far future"}
+    assert len(data["created"]["approvals"]) == 3
+    decisions = data["approval_decisions"]
+    assert [a["action"] for a in decisions["approved"]] == ["Draft checklist"]
+    assert [a["action"] for a in decisions["rejected"]] == ["Study plan"]
+    assert decisions["pending_total"] == 1
+    assert decisions["oldest_pending_at"] == "2026-12-26T12:00:00+00:00"
+    # Honest labelling: derived, no search history claimed.
+    assert "not an LLM" in data["note"]
+    assert "No search history is logged" in data["note"]
+    assert data["lists_truncated"] is False
+
+
+def test_weekly_review_overdue_next_week_and_highlights(tmp_path):
+    app = create_app(_seed_weekly_store(tmp_path))
+    with TestClient(app) as c:
+        data = c.get("/review/weekly",
+                     params={"date": "2026-12-24"}).json()
+        limited = c.get("/review/weekly",
+                        params={"date": "2026-12-27", "limit": 1}).json()
+        assert c.get("/review/weekly",
+                     params={"limit": 0}).status_code == 422
+        assert c.get("/review/weekly",
+                     params={"limit": 21}).status_code == 422
+    assert data["week_start"] == "2026-12-21"  # same week from Thursday
+    carried = data["overdue_carried"]
+    assert [t["title"] for t in carried] == ["Carried overdue"]
+    assert carried[0]["days_overdue"] == 6  # 18th -> 24th reference
+    # Next week is 28 Dec-3 Jan; overdue carried ranks first by
+    # planner score, far-future (20 Jan) is excluded entirely.
+    assert data["next_week"]["week_start"] == "2026-12-28"
+    assert data["next_week"]["week_end"] == "2027-01-03"
+    titles = [t["title"] for t in data["next_week"]["priorities"]]
+    assert titles == ["Carried overdue", "Apply Monday"]
+    for t in data["next_week"]["priorities"]:
+        b = t["score_breakdown"]
+        assert t["priority_score"] == b["due"] + b["status"] + b["tags"]
+    assert len(limited["next_week"]["priorities"]) == 1
+    # Top tag from created+completed items; highlights are derived
+    # plain-language rules over the same numbers.
+    assert data["top_tags"][0] == {"tag": "career", "count": 5}
+    joined = " ".join(data["highlights"])
+    assert "Completed 2 tasks" in joined
+    assert "1 approved, 1 rejected" in joined
+    assert "carried into the week" in joined
+    assert "Next week's top priority: 'Carried overdue'" in joined
+
+
+def test_weekly_review_activity_and_streaks(tmp_path):
+    app = create_app(_seed_weekly_store(tmp_path))
+    with TestClient(app) as c:
+        data = c.get("/review/weekly",
+                     params={"date": "2026-12-27"}).json()
+    activity = data["activity"]
+    assert [d["date"] for d in activity["days"]] == [
+        f"2026-12-{day}" for day in range(21, 28)]
+    by_date = {d["date"]: d for d in activity["days"]}
+    assert by_date["2026-12-21"]["notes_created"] == 1
+    assert by_date["2026-12-22"]["tasks_completed"] == 1
+    assert by_date["2026-12-22"]["tasks_created"] == 1
+    assert by_date["2026-12-22"]["approvals_created"] == 1
+    assert by_date["2026-12-23"]["approvals_decided"] == 1
+    assert by_date["2026-12-27"]["tasks_completed"] == 1
+    for day in activity["days"]:
+        assert day["total"] == sum(
+            day[f] for f in ("notes_created", "tasks_created",
+                             "tasks_completed", "approvals_created",
+                             "approvals_decided"))
+    # Every day Mon-Sun has a recorded event, and the run extends
+    # back to the 20th (resume created) — streaks counted only from
+    # stored timestamps, ending on the reference date.
+    assert activity["active_days"] == 7
+    assert activity["current_streak_days"] == 8
+    assert activity["longest_streak_days"] == 8
+    assert activity["total_events"] == sum(
+        d["total"] for d in activity["days"])
+
+
+def test_weekly_review_empty_store_and_ui(client):
+    data = client.get("/review/weekly",
+                      params={"date": "2026-12-27"}).json()
+    assert data["summary"]["completed"] == 0
+    assert data["completed_tasks"] == []
+    assert data["created"] == {"notes": [], "tasks": [], "approvals": []}
+    assert data["overdue_carried"] == []
+    assert data["next_week"]["priorities"] == []
+    assert data["activity"]["active_days"] == 0
+    assert data["activity"]["current_streak_days"] == 0
+    assert data["activity"]["longest_streak_days"] == 0
+    assert data["top_tags"] == []
+    assert data["highlights"] == [
+        "No recorded activity this week yet — add a note or task "
+        "and it will show up here."]
+    # Read-only: reviewing created nothing.
+    assert client.get("/tasks").json() == []
+    assert client.get("/approvals").json() == []
+    html = client.get("/").text
+    for marker in ("Weekly review", "refresh-weekly",
+                   "next week's priorities", "no search history is logged"):
+        assert marker in html
+
+
+def test_completed_and_decided_timestamps_lifecycle(client):
+    task = client.post("/tasks", json={"title": "Ship it"}).json()
+    assert task["completed_at"] is None
+    done = client.patch(f"/tasks/{task['id']}",
+                        json={"status": "done"}).json()
+    assert done["completed_at"] is not None
+    # Repeated done PATCH preserves the original completion date.
+    again = client.patch(f"/tasks/{task['id']}",
+                         json={"status": "done"}).json()
+    assert again["completed_at"] == done["completed_at"]
+    # Reopening clears it; the review must not count it completed.
+    reopened = client.patch(f"/tasks/{task['id']}",
+                            json={"status": "todo"}).json()
+    assert reopened["completed_at"] is None
+    # Created already-done records completion at creation time.
+    born_done = client.post(
+        "/tasks", json={"title": "Already finished",
+                        "status": "done"}).json()
+    assert born_done["completed_at"] == born_done["created_at"]
+    # Approval decisions record decided_at; pending has none.
+    proposals = client.post(
+        "/plan", json={"goal": "Learn Docker basics"}).json()["proposals"]
+    assert proposals[0]["decided_at"] is None
+    approved = client.post(
+        f"/approvals/{proposals[0]['id']}/approve").json()
+    assert approved["decided_at"] is not None
+
+
+def test_weekly_timestamps_migration_and_export_import(tmp_path):
+    import sqlite3
+
+    # Pre-completed_at/decided_at database migrates in place; legacy
+    # done/decided rows keep unknown (NULL) dates, never backfilled.
+    db_path = str(tmp_path / "legacy.db")
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', "
+        "status TEXT NOT NULL DEFAULT 'todo', due_date TEXT, "
+        "tags TEXT NOT NULL DEFAULT '[]', "
+        "recurrence TEXT NOT NULL DEFAULT 'none', "
+        "created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO tasks(title, status, created_at) VALUES (?,?,?)",
+        ("Legacy done", "done", "2026-12-22T09:00:00+00:00"))
+    conn.execute(
+        "CREATE TABLE approvals (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "goal TEXT NOT NULL, action TEXT NOT NULL, "
+        "rationale TEXT NOT NULL DEFAULT '', "
+        "status TEXT NOT NULL DEFAULT 'pending', "
+        "created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO approvals(goal, action, status, created_at) "
+        "VALUES (?,?,?,?)",
+        ("Goal", "Old decision", "approved", "2026-12-22T10:00:00+00:00"))
+    conn.commit()
+    conn.close()
+
+    store = Store(db_path)
+    assert store.list_tasks()[0]["completed_at"] is None
+    assert store.list_approvals()[0]["decided_at"] is None
+    app = create_app(store)
+    with TestClient(app) as c:
+        review = c.get("/review/weekly",
+                       params={"date": "2026-12-27"}).json()
+        # Unknown-date rows are reported, not guessed into the week.
+        assert review["summary"]["completed"] == 0
+        assert review["summary"]["completed_unknown_date"] == 1
+        assert review["summary"]["decided_unknown_date"] == 1
+        assert review["summary"]["approvals_approved"] == 0
+
+    # completed_at survives export -> import; an older export without
+    # it imports a done task with completion date still unknown.
+    source = Store(str(tmp_path / "source.db"))
+    source.add_task("Done in week", "", "done", None, ["career"],
+                    created_at="2026-12-22T09:00:00+00:00",
+                    completed_at="2026-12-24T09:00:00+00:00")
+    with TestClient(create_app(source)) as c:
+        exported = c.get("/export").json()
+    assert exported["tasks"][0]["completed_at"] == "2026-12-24T09:00:00+00:00"
+
+    fresh = Store(str(tmp_path / "fresh.db"))
+    with TestClient(create_app(fresh)) as c:
+        assert c.post("/import", json=exported).status_code == 200
+        imported = c.get("/tasks").json()[0]
+        assert imported["completed_at"] == "2026-12-24T09:00:00+00:00"
+        review = c.get("/review/weekly",
+                       params={"date": "2026-12-27"}).json()
+        assert review["summary"]["completed"] == 1
+        old_style = {"schema_version": 1, "tasks": [
+            {"title": "Old done", "status": "done",
+             "created_at": "2026-12-23T09:00:00+00:00"}]}
+        assert c.post("/import", json=old_style).status_code == 200
+        review = c.get("/review/weekly",
+                       params={"date": "2026-12-27"}).json()
+        assert review["summary"]["completed"] == 1  # unchanged
+        assert review["summary"]["completed_unknown_date"] == 1

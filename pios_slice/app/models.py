@@ -97,6 +97,10 @@ class TaskOut(BaseModel):
     tags: list[str] = Field(default_factory=list)
     recurrence: Recurrence = Recurrence.none
     created_at: str
+    # When the task entered 'done' (null while open/dropped, and null
+    # for legacy/imported done tasks whose completion date is unknown
+    # — never backfilled with an invented date).
+    completed_at: Optional[str] = None
 
 
 class TaskUpdateOut(TaskOut):
@@ -140,6 +144,7 @@ class ApprovalOut(BaseModel):
     rationale: str
     status: str  # pending | approved | rejected
     created_at: str
+    decided_at: Optional[str] = None  # null while pending / unknown
 
 
 class PlanResponse(BaseModel):
@@ -272,6 +277,7 @@ class ExportTask(BaseModel):
     tags: list[str]
     recurrence: Recurrence = Recurrence.none
     created_at: str
+    completed_at: Optional[str] = None
 
 
 class ExportApproval(BaseModel):
@@ -281,6 +287,7 @@ class ExportApproval(BaseModel):
     rationale: str
     status: str  # pending | approved | rejected
     created_at: str
+    decided_at: Optional[str] = None
 
 
 class ExportPayload(BaseModel):
@@ -313,10 +320,14 @@ class ImportTask(BaseModel):
     # Older exports have no recurrence field; they import as "none".
     recurrence: Recurrence = Recurrence.none
     created_at: Optional[str] = None
+    # Older exports have no completed_at; a done task then imports
+    # with completion date unknown (null), not the import date.
+    completed_at: Optional[str] = None
 
     _title = field_validator("title")(_clean_title)
     _tags = field_validator("tags")(_clean_tags)
     _created = field_validator("created_at")(_clean_created_at)
+    _completed = field_validator("completed_at")(_clean_created_at)
 
     @model_validator(mode="after")
     def _recurrence_needs_due_date(self):
@@ -334,10 +345,12 @@ class ImportApproval(BaseModel):
     # human decision on this machine or resurrect a rejected proposal.
     status: Literal["pending", "approved", "rejected"] = "pending"
     created_at: Optional[str] = None
+    decided_at: Optional[str] = None
 
     _goal = field_validator("goal")(_clean_title)
     _action = field_validator("action")(_clean_title)
     _created = field_validator("created_at")(_clean_created_at)
+    _decided = field_validator("decided_at")(_clean_created_at)
 
 
 class ImportPayload(BaseModel):
@@ -381,4 +394,147 @@ class ImportResult(BaseModel):
     approvals: ImportCounts
     conflicts: list[ImportConflict]
     conflicts_truncated: bool = False
+    note: str
+
+
+# -- weekly review -------------------------------------------------------
+# GET /review/weekly is a read-only, rule-based summary of one
+# Monday-Sunday week, derived only from timestamps actually recorded
+# in the store (created_at / completed_at / decided_at). There is no
+# event log and no search-query log, so highlights are derived from
+# the week's records and planner scoring — never invented activity.
+
+
+class ReviewCreatedNote(BaseModel):
+    id: int
+    title: str
+    tags: list[str]
+    created_at: str
+
+
+class ReviewCreatedTask(BaseModel):
+    id: int
+    title: str
+    status: TaskStatus
+    due_date: Optional[str]
+    tags: list[str]
+    recurrence: Recurrence = Recurrence.none
+    created_at: str
+
+
+class ReviewCreatedApproval(BaseModel):
+    id: int
+    goal: str
+    action: str
+    status: str
+    created_at: str
+
+
+class ReviewCreated(BaseModel):
+    notes: list[ReviewCreatedNote]
+    tasks: list[ReviewCreatedTask]
+    approvals: list[ReviewCreatedApproval]
+
+
+class ReviewCompletedTask(BaseModel):
+    id: int
+    title: str
+    due_date: Optional[str]
+    tags: list[str]
+    recurrence: Recurrence = Recurrence.none
+    created_at: str
+    completed_at: str
+
+
+class ReviewOverdueTask(BaseModel):
+    id: int
+    title: str
+    status: TaskStatus
+    due_date: str
+    tags: list[str]
+    recurrence: Recurrence = Recurrence.none
+    days_overdue: int  # as of the review reference date
+
+
+class ReviewApprovalDecision(BaseModel):
+    id: int
+    goal: str
+    action: str
+    status: str  # approved | rejected
+    created_at: str
+    decided_at: str
+
+
+class ReviewApprovalDecisions(BaseModel):
+    approved: list[ReviewApprovalDecision]
+    rejected: list[ReviewApprovalDecision]
+    pending_total: int
+    oldest_pending_at: Optional[str]
+
+
+class ReviewTopTag(BaseModel):
+    tag: str
+    count: int
+
+
+class ReviewDayActivity(BaseModel):
+    date: str
+    weekday: str
+    notes_created: int
+    tasks_created: int
+    tasks_completed: int
+    approvals_created: int
+    approvals_decided: int
+    total: int
+
+
+class ReviewActivity(BaseModel):
+    days: list[ReviewDayActivity]
+    active_days: int
+    total_events: int
+    # Consecutive days with at least one recorded event, ending on
+    # the reference date (0 if that day itself has no event) and the
+    # longest such run up to the reference date. Counted only from
+    # stored timestamps — no check-ins are fabricated.
+    current_streak_days: int
+    longest_streak_days: int
+
+
+class ReviewNextWeek(BaseModel):
+    week_start: str
+    week_end: str
+    priorities: list[RankedTask]
+
+
+class ReviewSummary(BaseModel):
+    completed: int
+    notes_created: int
+    tasks_created: int
+    approvals_created: int
+    approvals_approved: int
+    approvals_rejected: int
+    overdue_carried: int
+    open_tasks: int
+    pending_approvals: int
+    # Done/decided rows with no recorded completion/decision date
+    # (legacy or older imports): excluded from the week counts
+    # rather than guessed into a week.
+    completed_unknown_date: int
+    decided_unknown_date: int
+
+
+class WeeklyReviewResponse(BaseModel):
+    date: str  # reference date the week was resolved from
+    week_start: str  # Monday
+    week_end: str  # Sunday
+    summary: ReviewSummary
+    completed_tasks: list[ReviewCompletedTask]
+    created: ReviewCreated
+    overdue_carried: list[ReviewOverdueTask]
+    approval_decisions: ReviewApprovalDecisions
+    highlights: list[str]
+    top_tags: list[ReviewTopTag]
+    activity: ReviewActivity
+    next_week: ReviewNextWeek
+    lists_truncated: bool = False
     note: str

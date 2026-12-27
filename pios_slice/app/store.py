@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     due_date TEXT,
     tags TEXT NOT NULL DEFAULT '[]',
     recurrence TEXT NOT NULL DEFAULT 'none',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    completed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     action TEXT NOT NULL,
     rationale TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    decided_at TEXT
 );
 """
 
@@ -53,8 +55,10 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
         # Migrations for databases created before task tags /
-        # recurrence existed: add the columns in place, existing rows
-        # keep working (tags '[]', recurrence 'none').
+        # recurrence / completion timestamps existed: add the columns
+        # in place, existing rows keep working (tags '[]', recurrence
+        # 'none', completed_at/decided_at NULL = date unknown, never
+        # backfilled with an invented timestamp).
         columns = {row[1] for row in
                    self._conn.execute("PRAGMA table_info(tasks)")}
         if "tags" not in columns:
@@ -64,6 +68,15 @@ class Store:
             self._conn.execute(
                 "ALTER TABLE tasks ADD COLUMN recurrence "
                 "TEXT NOT NULL DEFAULT 'none'")
+        if "completed_at" not in columns:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN completed_at TEXT")
+        approval_columns = {row[1] for row in
+                            self._conn.execute(
+                                "PRAGMA table_info(approvals)")}
+        if "decided_at" not in approval_columns:
+            self._conn.execute(
+                "ALTER TABLE approvals ADD COLUMN decided_at TEXT")
         self._conn.commit()
 
     # -- notes ---------------------------------------------------------
@@ -100,12 +113,21 @@ class Store:
     def add_task(self, title: str, detail: str, status: str,
                  due_date: str | None, tags: list[str] | None = None,
                  created_at: str | None = None,
-                 recurrence: str = "none") -> dict:
+                 recurrence: str = "none",
+                 completed_at: str | None = None) -> dict:
+        created = created_at or _now()
+        # A task created already-done was completed no later than its
+        # creation record; imported tasks may carry their real
+        # completed_at. Open/dropped tasks never carry one.
+        if status != "done":
+            completed_at = None
+        elif completed_at is None:
+            completed_at = created
         cur = self._conn.execute(
             "INSERT INTO tasks(title, detail, status, due_date, tags, "
-            "recurrence, created_at) VALUES (?,?,?,?,?,?,?)",
+            "recurrence, created_at, completed_at) VALUES (?,?,?,?,?,?,?,?)",
             (title, detail, status, due_date, json.dumps(tags or []),
-             recurrence or "none", created_at or _now()),
+             recurrence or "none", created, completed_at),
         )
         self._conn.commit()
         return self.get_task(cur.lastrowid)
@@ -133,7 +155,8 @@ class Store:
         task["recurrence"] = task.get("recurrence") or "none"
         return task
 
-    def set_task_status(self, task_id: int, status: str) -> dict | None:
+    def set_task_status(self, task_id: int, status: str,
+                        completed_at: str | None = None) -> dict | None:
         """Move a task through its pipeline.
 
         Completing an *open* (todo/doing) recurring task spawns its
@@ -150,9 +173,21 @@ class Store:
         if before is None:
             return None
         spawned_id = None
+        # completed_at records when the task entered 'done'. It is
+        # preserved on a repeated done PATCH (the completion date does
+        # not move) and cleared if the task leaves done, so the weekly
+        # review only ever counts a currently-done task in the week it
+        # was actually completed.
+        if status == "done":
+            new_completed_at = (before.get("completed_at")
+                                if before["status"] == "done"
+                                else completed_at or _now())
+        else:
+            new_completed_at = None
         try:
-            self._conn.execute("UPDATE tasks SET status=? WHERE id=?",
-                               (status, task_id))
+            self._conn.execute(
+                "UPDATE tasks SET status=?, completed_at=? WHERE id=?",
+                (status, new_completed_at, task_id))
             if (status == "done"
                     and before["status"] in ("todo", "doing")
                     and before.get("recurrence") not in (None, "none")):
@@ -169,8 +204,8 @@ class Store:
                 if nxt is not None:
                     cur = self._conn.execute(
                         "INSERT INTO tasks(title, detail, status, due_date, "
-                        "tags, recurrence, created_at) "
-                        "VALUES (?,?, 'todo', ?,?,?,?)",
+                        "tags, recurrence, created_at, completed_at) "
+                        "VALUES (?,?, 'todo', ?,?,?,?,NULL)",
                         (before["title"], before["detail"],
                          nxt.isoformat(), json.dumps(before["tags"]),
                          before["recurrence"], _now()),
@@ -216,11 +251,14 @@ class Store:
             rows = self._conn.execute("SELECT * FROM approvals ORDER BY id DESC").fetchall()
         return [dict(r) for r in rows]
 
-    def decide_approval(self, approval_id: int, decision: str) -> dict | None:
-        """Mark pending approval approved/rejected. Never executes anything."""
+    def decide_approval(self, approval_id: int, decision: str,
+                        decided_at: str | None = None) -> dict | None:
+        """Mark pending approval approved/rejected, recording when.
+        Never executes anything."""
         cur = self._conn.execute(
-            "UPDATE approvals SET status=? WHERE id=? AND status='pending'",
-            (decision, approval_id),
+            "UPDATE approvals SET status=?, decided_at=? "
+            "WHERE id=? AND status='pending'",
+            (decision, decided_at or _now(), approval_id),
         )
         self._conn.commit()
         if cur.rowcount:
@@ -245,10 +283,15 @@ class Store:
             )
             self._conn.executemany(
                 "INSERT INTO tasks(title, detail, status, due_date, tags, "
-                "recurrence, created_at) VALUES (?,?,?,?,?,?,?)",
+                "recurrence, created_at, completed_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
                 [(t["title"], t["detail"], t["status"], t["due_date"],
                   json.dumps(t["tags"]), t.get("recurrence") or "none",
-                  t["created_at"] or _now())
+                  t["created_at"] or _now(),
+                  # Only a done task may carry a completion date; an
+                  # older export without one stays unknown (NULL),
+                  # never stamped with the import date.
+                  t.get("completed_at") if t["status"] == "done" else None)
                  for t in tasks],
             )
             self._conn.executemany(

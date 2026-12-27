@@ -64,7 +64,14 @@ CI runs the same tests on GitHub Actions for every push touching
    writing, never overwrite existing rows, skip/report duplicates,
    import pending approvals only (as pending), and keep `dry_run`
    preview writing nothing.
-9. **README stays current:** if behaviour, endpoints, or run steps change,
+9. **Weekly review stays honest and read-only:** `GET /review/weekly`
+   aggregates only recorded timestamps (`created_at`,
+   `completed_at`, `decided_at`) plus published planner scoring.
+   Never backfill completion/decision dates for legacy or imported
+   rows (unknown stays unknown and is reported separately), never
+   log or reconstruct search history for highlights, and never let
+   the review create, move, decide, or execute anything.
+10. **README stays current:** if behaviour, endpoints, or run steps change,
    update `README.md` in the same commit.
 
 ## Roadmap order

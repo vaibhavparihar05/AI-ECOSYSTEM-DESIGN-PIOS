@@ -3,7 +3,8 @@
 Status: in progress. Local-first demo slice of the PIOS vision:
 notes/tasks memory, hybrid lexical + local LSA-embedding search,
 rule-based planner whose proposals
-wait for human approval, recurring tasks + reminders, JSON
+wait for human approval, recurring tasks + reminders, weekly
+review, JSON
 export/import for backup/portability. No external calls, no
 connectors, no execution, no notifications sent.
 """
@@ -15,11 +16,12 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import planner, portability, recurrence
+from . import planner, portability, recurrence, review
 from .models import (
     ApprovalOut, DailyPlanResponse, ExportPayload, ImportPayload,
     ImportResult, NoteCreate, NoteOut, PlanRequest, PlanResponse,
     RemindersResponse, SearchHit, TaskCreate, TaskOut, TaskStatus,
+    WeeklyReviewResponse,
     TaskUpdate, TaskUpdateOut,
 )
 from .search import rank
@@ -167,6 +169,22 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.post("/approvals/{approval_id}/reject", response_model=ApprovalOut)
     def reject(approval_id: int) -> dict:
         return _decide(approval_id, "rejected")
+
+    @app.get("/review/weekly", response_model=WeeklyReviewResponse)
+    def review_weekly(
+        review_date: date | None = Query(default=None, alias="date"),
+        limit: int = Query(default=review.DEFAULT_PRIORITY_LIMIT,
+                           ge=1, le=review.MAX_PRIORITY_LIMIT),
+    ) -> dict:
+        """Monday-Sunday review of the week containing ?date=.
+
+        Completed/created/overdue-carried/approval decisions,
+        derived highlights, per-day activity + streaks, and next
+        week's planner-ranked priorities. Read-only, rule-based,
+        from recorded timestamps only."""
+        return review.weekly_review(db().list_notes(), db().list_tasks(),
+                                    db().list_approvals(),
+                                    reference=review_date, limit=limit)
 
     # -- export / import -------------------------------------------------
     @app.get("/export", response_model=ExportPayload)

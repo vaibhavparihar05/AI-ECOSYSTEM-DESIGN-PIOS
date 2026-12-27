@@ -4,6 +4,61 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Weekly review: completed, created, carried, decisions, streaks, next week
+
+- **Commit:** recorded after push.
+- **What:** New `GET /review/weekly` (`?date=` resolves to the
+  Monday–Sunday week containing it, default today; `?limit=` caps
+  next week's priorities, default 5, max 20) returning: tasks
+  completed this week, notes/tasks/approvals created, overdue tasks
+  carried into the week and still open (with days overdue as of the
+  reference date), approval decisions (approved/rejected lists,
+  pending total + oldest pending), plain-language highlights, top
+  tags across the week's created/completed items, per-day activity
+  counts with active days and current/longest active-day streaks,
+  and next week's priorities ranked by the planner's published
+  scoring as of next Monday (open tasks due by next Sunday or
+  undated; far-future tasks excluded). Item lists are capped at 50
+  with `lists_truncated`; summary counts are always true totals.
+  Aggregation logic in new `app/review.py`; schemas in
+  `app/models.py`. To support it honestly, tasks gained
+  `completed_at` (set when entering `done`, preserved on a repeated
+  done PATCH, cleared on reopen; a task created already-done
+  records its creation time) and approvals gained `decided_at` —
+  schema columns plus in-place migration for existing databases,
+  exposed in task/approval API output, and preserved through
+  export/import. Demo UI gained a Weekly review card (summary,
+  highlights, next-week priorities, activity/streak/top-tag line)
+  that refreshes after note/task/approval/import changes.
+- **Why:** The daily plan looks forward and reminders look at what
+  is slipping, but nothing looked back: a weekly review is the
+  reflection loop that makes the memory/planner data worth keeping,
+  and next-week priorities close the loop into planning again.
+- **Honest label:** **rule-based aggregation, not an LLM**, derived
+  only from recorded timestamps (`created_at` / `completed_at` /
+  `decided_at`) and published planner scoring. There is no event
+  log and **no search history is logged**, so highlights are
+  derived from the week's records — search behaviour is never
+  claimed or reconstructed. Done/decided rows with no recorded
+  date (legacy databases, older imports without the fields) are
+  counted separately as unknown-date and excluded from the week,
+  never backfilled or guessed. It is a snapshot of current records:
+  a completed-then-reopened task does not count as completed and
+  deleted rows leave no trace. Activity days use the date part of
+  the stored UTC timestamps; the current streak ends exactly on
+  the reference date (0 if that day has no recorded event).
+  Read-only: nothing is created, moved, decided, or executed.
+- **Tests/CI:** 37 pytest tests passed locally (31 existing + 6 new:
+  weekly counts for completed/created/approval decisions with
+  seeded dates, overdue-carried + next-week priorities/highlights/
+  top tags + limit bounds, per-day activity and streak arithmetic,
+  empty store + UI card, completed_at/decided_at lifecycle,
+  pre-timestamp DB migration with unknown dates reported not
+  guessed, and completed_at export→import round-trip incl. older
+  exports importing as unknown). CI recorded after push.
+- **Next:** Transformer embeddings behind `rank()`; demo GIF;
+  live-demo hosting decision.
+
 ## 2026-12-27 — Recurring tasks + reminders
 
 - **Commit:** recorded after push.

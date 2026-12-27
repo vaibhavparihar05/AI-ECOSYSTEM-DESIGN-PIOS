@@ -93,7 +93,8 @@ def plan_import(store: Store, payload: ImportPayload) -> dict:
                       "status": item.status.value, "due_date": due,
                       "tags": item.tags,
                       "recurrence": item.recurrence.value,
-                      "created_at": item.created_at})
+                      "created_at": item.created_at,
+                      "completed_at": item.completed_at})
 
     seen_approvals = {_approval_key(a["goal"], a["action"], a["created_at"])
                       for a in store.list_approvals()}

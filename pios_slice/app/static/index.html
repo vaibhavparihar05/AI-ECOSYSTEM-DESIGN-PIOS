@@ -204,6 +204,19 @@
       <p class="meta" id="reminders-summary"></p>
     </section>
 
+
+    <section class="card wide">
+      <div class="row"><h2><span class="ic violet" aria-hidden="true">▤</span>Weekly review</h2>
+      <button type="button" class="secondary" id="refresh-weekly">Refresh</button></div>
+      <p class="hint">Your Monday–Sunday week from recorded timestamps only — completed, created, overdue carried, approval decisions, activity streaks, and next week's priorities. Rule-based, read-only; no search history is logged.</p>
+      <p class="meta" id="weekly-summary" aria-live="polite"></p>
+      <div class="cols">
+        <div><h3>Highlights</h3><ul id="weekly-highlights" aria-live="polite"></ul></div>
+        <div><h3>Next week's priorities</h3><ul id="weekly-next" aria-live="polite"></ul></div>
+      </div>
+      <p class="meta" id="weekly-activity"></p>
+    </section>
+
     <section class="card wide">
       <div class="row"><h2><span class="ic blue" aria-hidden="true">▦</span>Your memory</h2>
       <button type="button" class="secondary" id="refresh-memory">Refresh</button></div>
@@ -281,7 +294,7 @@ document.getElementById("note-form").addEventListener("submit", async (e)=>{
     await api("/notes",{method:"POST",body:JSON.stringify({
       title:document.getElementById("note-title").value,
       body:document.getElementById("note-body").value,tags})});
-    e.target.reset(); setStatus("Note saved to local memory."); loadMemory();
+    e.target.reset(); setStatus("Note saved to local memory."); loadMemory(); loadWeekly();
   }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("task-form").addEventListener("submit", async (e)=>{
@@ -297,7 +310,7 @@ document.getElementById("task-form").addEventListener("submit", async (e)=>{
       title:document.getElementById("task-title").value,
       detail:document.getElementById("task-detail").value,
       due_date:due||null,tags,recurrence})});
-    e.target.reset(); setStatus("Task saved."); loadMemory(); loadToday(); loadReminders();
+    e.target.reset(); setStatus("Task saved."); loadMemory(); loadToday(); loadReminders(); loadWeekly();
   }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("search-form").addEventListener("submit", async (e)=>{
@@ -343,7 +356,7 @@ async function loadApprovals(){
           try{
             await api("/approvals/"+p.id+"/"+verb,{method:"POST"});
             setStatus("Proposal "+verb+"d. Nothing was executed.");
-            loadApprovals();
+            loadApprovals(); loadWeekly();
           }catch(err){ setStatus(String(err)); }
         });
         actions.appendChild(btn);
@@ -359,7 +372,7 @@ document.getElementById("plan-form").addEventListener("submit", async (e)=>{
     const data = await api("/plan",{method:"POST",body:JSON.stringify({
       goal:document.getElementById("plan-goal").value})});
     setStatus(data.proposals.length+" proposal(s) created — all pending your approval.");
-    loadApprovals();
+    loadApprovals(); loadWeekly();
   }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("refresh-approvals").addEventListener("click", loadApprovals);
@@ -413,6 +426,39 @@ async function loadReminders(){
   }catch(err){ setStatus(String(err)); }
 }
 document.getElementById("refresh-reminders").addEventListener("click", loadReminders);
+
+async function loadWeekly(){
+  const highlights = document.getElementById("weekly-highlights");
+  const next = document.getElementById("weekly-next");
+  try{
+    const r = await api("/review/weekly");
+    const s = r.summary;
+    document.getElementById("weekly-summary").textContent =
+      "Week "+r.week_start+" to "+r.week_end+": "+s.completed+" completed · "+
+      s.notes_created+" notes + "+s.tasks_created+" tasks created · "+
+      s.overdue_carried+" overdue carried · "+s.approvals_approved+" approved / "+
+      s.approvals_rejected+" rejected · "+s.pending_approvals+" pending";
+    highlights.replaceChildren();
+    r.highlights.forEach(h=>highlights.appendChild(card(h, null)));
+    next.replaceChildren();
+    if(!r.next_week.priorities.length)
+      next.appendChild(emptyState("No open tasks due next week. Add one above and it will be ranked here."));
+    r.next_week.priorities.forEach((t,i)=>{
+      const li = card((i+1)+". "+t.title, t.reasons.join(" · "));
+      li.appendChild(el("div","meta","priority "+t.priority_score+
+        (t.due_date?" · due "+t.due_date:" · no due date")));
+      next.appendChild(li);
+    });
+    const a = r.activity;
+    document.getElementById("weekly-activity").textContent =
+      "Activity: "+a.active_days+"/7 active days · "+a.total_events+
+      " recorded events · current streak "+a.current_streak_days+
+      " day(s) · longest "+a.longest_streak_days+" day(s)"+
+      (r.top_tags.length ? " · top tags: "+
+        r.top_tags.map(t=>t.tag+" ("+t.count+")").join(", ") : "");
+  }catch(err){ setStatus(String(err)); }
+}
+document.getElementById("refresh-weekly").addEventListener("click", loadWeekly);
 async function loadMemory(){
   const notesEl = document.getElementById("notes-list");
   const tasksEl = document.getElementById("tasks-list");
@@ -451,7 +497,7 @@ async function loadMemory(){
             setStatus(updated.next_occurrence
               ? "Done. Next occurrence created, due "+updated.next_occurrence.due_date+"."
               : "Task marked done.");
-            loadMemory(); loadToday(); loadReminders();
+            loadMemory(); loadToday(); loadReminders(); loadWeekly();
           }catch(err){ setStatus(String(err)); }
         });
         actions.appendChild(btn);
@@ -483,7 +529,7 @@ async function runImport(dryRun){
       {method:"POST",body:JSON.stringify(payload)});
     out.textContent = importSummary(r);
     setStatus(r.dry_run ? "Import preview ready — nothing written yet." : "Import applied.");
-    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); loadReminders(); }
+    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); loadReminders(); loadWeekly(); }
   }catch(err){ out.textContent = String(err); setStatus(String(err)); }
 }
 document.getElementById("export-btn").addEventListener("click", async ()=>{
@@ -505,6 +551,7 @@ loadMemory();
 loadApprovals();
 loadToday();
 loadReminders();
+loadWeekly();
 </script>
 </body>
 </html>

@@ -92,6 +92,29 @@ documents every update in
   you (or the UI) check; email/push is roadmap behind consent gates.
   Completing a task very late can make the next occurrence already
   due/overdue; it surfaces in reminders rather than being skipped.
+- **Weekly review:** `GET /review/weekly` summarises the
+  Monday–Sunday week containing `?date=` (default today;
+  `?limit=` caps next week's priorities, default 5): tasks
+  completed this week, notes/tasks/approvals created, overdue tasks
+  carried into the week and still open, approval decisions
+  (approved/rejected, pending queue), plain-language highlights,
+  top tags, per-day activity with active-day streaks, and next
+  week's priorities ranked by the same published planner scoring
+  (as of next Monday, open tasks due by next Sunday or undated).
+  To make this honest, tasks now record `completed_at` when they
+  enter `done` (preserved on a repeated done PATCH, cleared on
+  reopen) and approvals record `decided_at`; both survive
+  export/import. Honest limits: it is **rule-based aggregation, not
+  an LLM**, derived only from recorded timestamps — there is no
+  event log and **no search history is logged**, so highlights come
+  from the week's records and planner scoring, never reconstructed
+  search behaviour. Done/decided rows with no recorded date (legacy
+  databases, older imports) are counted separately as
+  unknown-date and excluded from the week rather than guessed into
+  it. It is a snapshot of current records (a completed-then-
+  reopened task does not count; deleted rows leave no trace), and
+  activity days use the date part of the stored UTC timestamps.
+  Read-only: nothing is created, moved, decided, or executed.
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
@@ -113,8 +136,9 @@ documents every update in
   preview → import).
 - **Demo UI:** `GET /` serves a single-page vanilla-JS interface
   (add note/task, your-memory list, search with scores, plan,
-  approve/reject, reminders, mark-done with next-occurrence feedback,
-  export download + import preview/apply) with no
+  approve/reject, reminders, weekly review, mark-done with
+  next-occurrence feedback, export download + import preview/apply)
+  with no
   external assets — everything stays local.
 
 ## Why this exists / what it proves
@@ -154,6 +178,7 @@ flowchart LR
 Layering: `app/main.py` (routes) → `app/store.py` (SQLite),
 `app/search.py` (ranking), `app/planner.py` (proposals),
 `app/recurrence.py` (recurring-task date arithmetic + reminders),
+`app/review.py` (weekly review aggregation),
 `app/portability.py` (export/import),
 `app/models.py` (schemas).
 
@@ -193,7 +218,7 @@ Then open <http://localhost:8000/> and:
 
 1. **Search** `spring boot` — seeded notes/tasks come back ranked
    with scores.
-2. **Check Today's plan and Reminders** — seeded tasks ranked with
+2. **Check Today's plan, Reminders and Weekly review** — seeded tasks ranked with
    priority scores and reasons, overdue/soon-due listed by urgency
    (one seeded task repeats weekly; mark it done in Your memory to
    see the next occurrence appear). Then **plan** the goal
@@ -227,6 +252,7 @@ a seeded local run, regenerated as the UI changes.
 | GET | `/search?q=&limit=` | Ranked search over notes + tasks |
 | POST | `/plan` | Propose next actions for a goal (all pending) |
 | GET | `/plan/today?date=&capacity=&limit=` | Ranked daily plan + overload warnings + approval summary (read-only) |
+| GET | `/review/weekly?date=&limit=` | Monday–Sunday review: completed/created/overdue-carried/decisions, highlights, activity streaks, next-week priorities (read-only) |
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
@@ -243,6 +269,7 @@ curl -X POST localhost:8000/tasks -H 'content-type: application/json' \
 curl 'localhost:8000/reminders?within_days=7'
 curl 'localhost:8000/search?q=spring+boot+roles'
 curl 'localhost:8000/plan/today'
+curl 'localhost:8000/review/weekly'
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
   -d '{"goal":"Apply for backend job roles"}'
 curl -X POST localhost:8000/approvals/1/approve
@@ -259,6 +286,13 @@ pytest -q
 ```
 
 Covers note/task CRUD and delete, status pipeline + filtering,
+weekly review with seeded dates (completed/created/approval-decision
+counts, overdue carried, next-week planner priorities, highlights/
+top tags, per-day activity and streaks, empty store, limit bounds),
+completed_at/decided_at lifecycle (set on done/decision, preserved
+on repeated done, cleared on reopen), pre-timestamp database
+migration with unknown dates never backfilled, and completed_at
+surviving export→import (older exports importing as unknown),
 recurrence date arithmetic (daily/weekly/monthly, month-end and
 leap-year clamping), spawn-on-complete (chaining, no double-spawn,
 dropped/non-recurring spawn nothing, recurrence-without-due-date
