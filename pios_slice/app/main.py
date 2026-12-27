@@ -5,7 +5,8 @@ notes/tasks memory, hybrid lexical + local LSA-embedding search,
 rule-based planner whose proposals
 wait for human approval, recurring tasks + reminders, weekly
 review, knowledge graph over notes/tasks/tags, Pomodoro-style
-focus sessions, habit tracking with check-ins/streaks, JSON
+focus sessions, habit tracking with check-ins/streaks,
+daily journal with mood/energy trend, JSON
 export/import for backup/portability. No
 external calls, no connectors, no execution, no notifications
 sent, no background timers.
@@ -18,14 +19,16 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import focus, graph, habits, planner, portability, recurrence, review
+from . import (focus, graph, habits, journal, planner, portability,
+               recurrence, review)
 from .models import (
     ApprovalOut, CheckinCreate, CheckinOut, DailyPlanResponse,
     ExportPayload, FocusSessionOut,
     FocusStart, FocusStatsResponse, GraphResponse, HabitCreate,
     HabitOut, HabitUpdate, HabitsResponse,
     ImportPayload,
-    ImportResult, NoteCreate, NoteOut, PlanRequest, PlanResponse,
+    ImportResult, JournalEntryCreate, JournalEntryOut,
+    JournalTrendResponse, NoteCreate, NoteOut, PlanRequest, PlanResponse,
     RemindersResponse, SearchHit, TaskCreate, TaskOut, TaskStatus,
     WeeklyReviewResponse,
     TaskUpdate, TaskUpdateOut,
@@ -381,6 +384,62 @@ def create_app(store: Store | None = None) -> FastAPI:
             raise HTTPException(404, "habit not found")
         if not db().delete_checkin(habit_id, checkin_date.isoformat()):
             raise HTTPException(404, "check-in not found")
+
+    # -- journal ---------------------------------------------------------
+    @app.post("/journal", response_model=JournalEntryOut, status_code=201)
+    def save_journal_entry(payload: JournalEntryCreate) -> dict:
+        """Save the journal entry for a calendar date (default
+        today UTC; the UI sends its local date). One entry per
+        date: saving the same date again updates it in place.
+        Mood/energy are self-reported 1-5 and may be blank.
+        Backfilling the past is allowed; more than one day in the
+        future is a 422 (one day covers timezones ahead of UTC)."""
+        today = datetime.now(timezone.utc).date()
+        entry_date = payload.entry_date or today
+        if entry_date > today + timedelta(days=1):
+            raise HTTPException(422, "journal date is in the future")
+        return db().upsert_journal_entry(
+            entry_date.isoformat(), mood=payload.mood,
+            energy=payload.energy, gratitude=payload.gratitude,
+            wins=payload.wins, tomorrow_focus=payload.tomorrow_focus)
+
+    @app.get("/journal", response_model=list[JournalEntryOut])
+    def list_journal_entries(
+        limit: int = Query(default=30, ge=1, le=365),
+    ) -> list[dict]:
+        """Most recent journal entries first."""
+        return db().list_journal_entries(limit)
+
+    # Defined before /journal/{entry_date} so "trend" is not parsed
+    # as a date.
+    @app.get("/journal/trend", response_model=JournalTrendResponse)
+    def journal_trend(
+        trend_date: date | None = Query(default=None, alias="date"),
+        weeks: int = Query(default=journal.DEFAULT_WEEKS, ge=1,
+                           le=journal.MAX_WEEKS),
+    ) -> dict:
+        """Weekly mood/energy averages plus descriptive Pearson
+        correlations with recorded focus minutes and habit
+        check-ins over journalled days. Correlation is not
+        causation; r is withheld below the minimum sample or
+        without variation. Read-only."""
+        return journal.journal_trend(
+            db().list_journal_entries(limit=10000),
+            db().list_focus_sessions(),
+            db().checkin_dates_by_habit(),
+            reference=trend_date, weeks=weeks)
+
+    @app.get("/journal/{entry_date}", response_model=JournalEntryOut)
+    def get_journal_entry(entry_date: date) -> dict:
+        entry = db().get_journal_entry(entry_date.isoformat())
+        if entry is None:
+            raise HTTPException(404, "journal entry not found")
+        return entry
+
+    @app.delete("/journal/{entry_date}", status_code=204)
+    def delete_journal_entry(entry_date: date) -> None:
+        if not db().delete_journal_entry(entry_date.isoformat()):
+            raise HTTPException(404, "journal entry not found")
 
     # -- export / import -------------------------------------------------
     @app.get("/export", response_model=ExportPayload)

@@ -97,7 +97,18 @@ CI runs the same tests on GitHub Actions for every push touching
     inferred from tasks/focus sessions, no reminder/notification
     without a consent-gated channel, archived habits refuse
     check-ins, and weekly completion stays capped at 100%.
-13. **README stays current:** if behaviour, endpoints, or run steps change,
+13. **Journal stays self-reported and descriptive:** one entry
+    per calendar date (re-saving updates it), mood/energy 1–5 and
+    always allowed blank — never infer mood from tasks, focus, or
+    text, and never force a number. Trend averages exclude
+    missing days (never mood 0); correlations with recorded
+    focus minutes / habit check-ins stay Pearson-r descriptive
+    only, withheld (`null` + reason) below 5 paired journalled
+    days or without variation, and must always carry the
+    not-causation / recorded-in-PIOS-only / not-medical-advice
+    caveat. No diagnosis, recommendation, or notification may be
+    built on journal data without a separate explicit decision.
+14. **README stays current:** if behaviour, endpoints, or run steps change,
    update `README.md` in the same commit.
 
 ## Roadmap order

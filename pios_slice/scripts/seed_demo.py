@@ -75,8 +75,30 @@ DEMO_HABITS = [
 ]
 
 
+# (offset days before seeding, mood, energy, gratitude, wins,
+# tomorrow focus) — a labelled fictional week so the journal trend
+# card has something descriptive to show; today is left blank for
+# the user to write their own entry.
+DEMO_JOURNAL = [
+    (1, 4, 4, ["Demo: family call"], ["Demo: finished SQL revision"],
+     "Demo: apply to two backend roles"),
+    (2, 3, 3, ["Demo: morning walk"], ["Demo: two DSA problems"],
+     "Demo: revise Spring Boot security"),
+    (3, 4, 5, ["Demo: good sleep"], ["Demo: mock interview done"],
+     "Demo: portfolio README update"),
+    (4, 2, 2, ["Demo: chai with a friend"], ["Demo: rested properly"],
+     "Demo: light revision only"),
+    (5, 3, 4, ["Demo: helpful mentor message"],
+     ["Demo: applied to three roles"], "Demo: DSA practice"),
+    (6, 5, 4, ["Demo: project demo worked"],
+     ["Demo: shipped a feature"], "Demo: keep the streak going"),
+    (8, 3, 3, ["Demo: quiet morning"], ["Demo: notes organised"],
+     "Demo: plan the week"),
+]
+
+
 def seed(store: Store, force: bool = False) -> dict:
-    """Insert demo notes/tasks/habits. Skips if data exists unless
+    """Insert demo notes/tasks/habits/journal. Skips if data exists unless
     force=True."""
     existing_notes = len(store.list_notes())
     existing_tasks = len(store.list_tasks())
@@ -96,8 +118,14 @@ def seed(store: Store, force: bool = False) -> dict:
             day = date.today() - timedelta(days=offset)
             store.add_checkin(habit["id"], day.isoformat(),
                               note="demo check-in")
+    for offset, mood, energy, gratitude, wins, focus in DEMO_JOURNAL:
+        day = date.today() - timedelta(days=offset)
+        store.upsert_journal_entry(
+            day.isoformat(), mood=mood, energy=energy,
+            gratitude=gratitude, wins=wins, tomorrow_focus=focus)
     return {"seeded": True, "notes": len(DEMO_NOTES),
-            "tasks": len(DEMO_TASKS), "habits": len(DEMO_HABITS)}
+            "tasks": len(DEMO_TASKS), "habits": len(DEMO_HABITS),
+            "journal": len(DEMO_JOURNAL)}
 
 
 def main() -> None:
@@ -110,7 +138,8 @@ def main() -> None:
     if result["seeded"]:
         print(f"Seeded demo data into {store.db_path}: "
               f"{result['notes']} notes, {result['tasks']} tasks, "
-              f"{result['habits']} habits.")
+              f"{result['habits']} habits, "
+              f"{result['journal']} journal entries.")
     else:
         print(f"Database {store.db_path} already has "
               f"{result['notes']} notes and {result['tasks']} tasks; "

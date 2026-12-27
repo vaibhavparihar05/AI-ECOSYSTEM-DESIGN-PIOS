@@ -279,6 +279,39 @@
     </section>
 
     <section class="card wide">
+      <div class="row"><h2><span class="ic amber" aria-hidden="true">✦</span>Daily journal</h2>
+      <button type="button" class="secondary" id="refresh-journal">Refresh</button></div>
+      <p class="hint">One entry per day: mood and energy (1–5, blank is fine — never forced), gratitude, wins, and tomorrow's focus. Saving the same date updates it. The trend below compares mood/energy with focus minutes and habit check-ins recorded here — descriptive only, correlation is not causation, and it is not medical advice.</p>
+      <form id="journal-form">
+        <label for="journal-date">Date</label>
+        <input id="journal-date" type="date" required>
+        <label for="journal-mood">Mood (1 very low – 5 very high)</label>
+        <select id="journal-mood">
+          <option value="">Not recorded</option>
+          <option value="1">1</option><option value="2">2</option>
+          <option value="3">3</option><option value="4">4</option>
+          <option value="5">5</option>
+        </select>
+        <label for="journal-energy">Energy (1 very low – 5 very high)</label>
+        <select id="journal-energy">
+          <option value="">Not recorded</option>
+          <option value="1">1</option><option value="2">2</option>
+          <option value="3">3</option><option value="4">4</option>
+          <option value="5">5</option>
+        </select>
+        <label for="journal-gratitude">Gratitude (one per line)</label>
+        <textarea id="journal-gratitude" rows="2" placeholder="Family call"></textarea>
+        <label for="journal-wins">Wins today (one per line)</label>
+        <textarea id="journal-wins" rows="2" placeholder="Finished SQL revision"></textarea>
+        <label for="journal-tomorrow">Tomorrow's focus</label>
+        <input id="journal-tomorrow" maxlength="500" placeholder="Apply to two backend roles">
+        <button type="submit">Save journal entry</button>
+      </form>
+      <p class="meta" id="journal-trend" aria-live="polite"></p>
+      <ul id="journal-list" aria-live="polite"></ul>
+    </section>
+
+    <section class="card wide">
       <div class="row"><h2><span class="ic violet" aria-hidden="true">▤</span>Weekly review</h2>
       <button type="button" class="secondary" id="refresh-weekly">Refresh</button></div>
       <p class="hint">Your Monday–Sunday week from recorded timestamps only — completed, created, overdue carried, approval decisions, activity streaks, and next week's priorities. Rule-based, read-only; no search history is logged.</p>
@@ -992,6 +1025,81 @@ document.getElementById("habit-form").addEventListener("submit", async (e)=>{
 });
 
 
+function journalLines(id){
+  return document.getElementById(id).value.split("\n")
+    .map(line=>line.trim()).filter(Boolean);
+}
+function fillJournalForm(entry){
+  document.getElementById("journal-mood").value =
+    entry && entry.mood ? String(entry.mood) : "";
+  document.getElementById("journal-energy").value =
+    entry && entry.energy ? String(entry.energy) : "";
+  document.getElementById("journal-gratitude").value =
+    entry ? entry.gratitude.join("\n") : "";
+  document.getElementById("journal-wins").value =
+    entry ? entry.wins.join("\n") : "";
+  document.getElementById("journal-tomorrow").value =
+    entry ? entry.tomorrow_focus : "";
+}
+function corrText(label, corr){
+  return corr.r===null
+    ? label+": not enough data yet ("+corr.paired_days+" journalled day(s))"
+    : label+": r="+corr.r+" over "+corr.paired_days+" day(s)";
+}
+async function loadJournal(){
+  const listEl = document.getElementById("journal-list");
+  const dateEl = document.getElementById("journal-date");
+  if(!dateEl.value) dateEl.value = localToday();
+  try{
+    const entries = await api("/journal?limit=7");
+    listEl.replaceChildren();
+    if(!entries.length) listEl.appendChild(emptyState("No journal entries yet. Write today's above or run the demo seed."));
+    entries.forEach(entry=>{
+      const scales = [];
+      if(entry.mood) scales.push("mood "+entry.mood+"/5");
+      if(entry.energy) scales.push("energy "+entry.energy+"/5");
+      const parts = [scales.join(" · ") || "no mood/energy recorded"];
+      if(entry.wins.length) parts.push("wins: "+entry.wins.join("; "));
+      if(entry.gratitude.length) parts.push("grateful: "+entry.gratitude.join("; "));
+      if(entry.tomorrow_focus) parts.push("tomorrow: "+entry.tomorrow_focus);
+      listEl.appendChild(card(entry.entry_date, parts.join(" · ")));
+    });
+    fillJournalForm(entries.find(e=>e.entry_date===dateEl.value) || null);
+    const trend = await api("/journal/trend?date="+localToday()+"&weeks=4");
+    const current = trend.weekly[trend.weekly.length-1];
+    document.getElementById("journal-trend").textContent =
+      "Last "+trend.weeks+" weeks: "+trend.entries_in_window+" journalled day(s)"+
+      (trend.average_mood===null ? "" : " · average mood "+trend.average_mood+"/5")+
+      (trend.average_energy===null ? "" : " · average energy "+trend.average_energy+"/5")+
+      (current && current.average_mood!==null
+        ? " · this week mood "+current.average_mood+"/5 ("+current.entries+" entr"+(current.entries===1?"y":"ies")+")" : "")+
+      " · "+corrText("mood vs recorded focus minutes",
+                       trend.correlations.mood_vs_focus_minutes)+
+      " · "+corrText("mood vs habit check-ins",
+                       trend.correlations.mood_vs_habit_checkins)+
+      ". Descriptive only — correlation is not causation.";
+  }catch(err){ setStatus(String(err)); }
+}
+document.getElementById("refresh-journal").addEventListener("click", loadJournal);
+document.getElementById("journal-date").addEventListener("change", loadJournal);
+document.getElementById("journal-form").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const mood = document.getElementById("journal-mood").value;
+  const energy = document.getElementById("journal-energy").value;
+  try{
+    await api("/journal",{method:"POST", body:JSON.stringify({
+      entry_date: document.getElementById("journal-date").value,
+      mood: mood ? Number(mood) : null,
+      energy: energy ? Number(energy) : null,
+      gratitude: journalLines("journal-gratitude"),
+      wins: journalLines("journal-wins"),
+      tomorrow_focus: document.getElementById("journal-tomorrow").value.trim()
+    })});
+    setStatus("Journal entry saved.");
+    loadJournal();
+  }catch(err){ setStatus(String(err)); }
+});
+
 async function readImportFile(){
   const input = document.getElementById("import-file");
   if(!input.files || !input.files.length) throw new Error("Choose an export file first.");
@@ -1036,6 +1144,7 @@ loadToday();
 loadReminders();
 loadFocus();
 loadHabits();
+loadJournal();
 loadWeekly();
 loadGraph();
 </script>

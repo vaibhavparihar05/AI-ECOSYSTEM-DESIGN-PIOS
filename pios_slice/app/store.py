@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS habit_checkins (
     created_at TEXT NOT NULL,
     UNIQUE(habit_id, checkin_date)
 );
+CREATE TABLE IF NOT EXISTS journal_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_date TEXT NOT NULL UNIQUE,
+    mood INTEGER,
+    energy INTEGER,
+    gratitude TEXT NOT NULL DEFAULT '[]',
+    wins TEXT NOT NULL DEFAULT '[]',
+    tomorrow_focus TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS focus_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER,
@@ -500,6 +511,64 @@ class Store:
             "AND checkin_date=?", (habit_id, checkin_date))
         self._conn.commit()
         return cur.rowcount > 0
+
+    # -- journal ---------------------------------------------------------
+    # Daily journal entries (see app/journal.py). One entry per
+    # calendar date (UNIQUE entry_date); saving the same date again
+    # updates that entry in place, preserving id and created_at —
+    # a journal is edited during the day, not duplicated. Mood /
+    # energy are nullable self-reports; nothing is inferred.
+    def upsert_journal_entry(self, entry_date: str,
+                             mood: int | None = None,
+                             energy: int | None = None,
+                             gratitude: list[str] | None = None,
+                             wins: list[str] | None = None,
+                             tomorrow_focus: str = "",
+                             created_at: str | None = None) -> dict:
+        now = created_at or _now()
+        self._conn.execute(
+            "INSERT INTO journal_entries(entry_date, mood, energy, "
+            "gratitude, wins, tomorrow_focus, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(entry_date) DO UPDATE SET mood=excluded.mood, "
+            "energy=excluded.energy, gratitude=excluded.gratitude, "
+            "wins=excluded.wins, "
+            "tomorrow_focus=excluded.tomorrow_focus, "
+            "updated_at=excluded.updated_at",
+            (entry_date, mood, energy, json.dumps(gratitude or []),
+             json.dumps(wins or []), tomorrow_focus, now, now),
+        )
+        self._conn.commit()
+        return self.get_journal_entry(entry_date)
+
+    def get_journal_entry(self, entry_date: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM journal_entries WHERE entry_date=?",
+            (entry_date,)).fetchone()
+        return self._journal_entry(row) if row else None
+
+    def list_journal_entries(self, limit: int = 30) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM journal_entries ORDER BY entry_date DESC "
+            "LIMIT ?", (limit,)).fetchall()
+        return [self._journal_entry(r) for r in rows]
+
+    def delete_journal_entry(self, entry_date: str) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM journal_entries WHERE entry_date=?",
+            (entry_date,))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _journal_entry(row: sqlite3.Row) -> dict:
+        entry = dict(row)
+        for field in ("gratitude", "wins"):
+            try:
+                entry[field] = json.loads(entry.get(field) or "[]")
+            except (TypeError, ValueError):
+                entry[field] = []
+        return entry
 
     # -- bulk import -----------------------------------------------------
     def import_batch(self, notes: list[dict], tasks: list[dict],

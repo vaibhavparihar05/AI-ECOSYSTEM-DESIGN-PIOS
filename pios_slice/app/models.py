@@ -770,3 +770,99 @@ class HabitsResponse(BaseModel):
     habits: list[HabitOut]
     summary: HabitsSummary
     note: str
+
+
+# -- journal -------------------------------------------------------------
+# Daily journal entries (see app/journal.py). One entry per calendar
+# date; re-saving a date updates it. Mood/energy are self-reported
+# 1-5 and may be left blank — forcing a number would fabricate one.
+
+
+def _clean_lines(lines: list[str]) -> list[str]:
+    cleaned = [line.strip()[:200] for line in lines if line.strip()]
+    return list(dict.fromkeys(cleaned))
+
+
+class JournalEntryCreate(BaseModel):
+    # Calendar date the entry is for; defaults to today (UTC) at
+    # the route. The demo UI sends its local date. Backfilling the
+    # past is allowed; >1 day in the future is a 422 there.
+    entry_date: Optional[date] = None
+    mood: Optional[int] = Field(default=None, ge=1, le=5)
+    energy: Optional[int] = Field(default=None, ge=1, le=5)
+    gratitude: list[str] = Field(default_factory=list, max_length=10)
+    wins: list[str] = Field(default_factory=list, max_length=10)
+    tomorrow_focus: str = Field(default="", max_length=500)
+
+    _gratitude = field_validator("gratitude")(_clean_lines)
+    _wins = field_validator("wins")(_clean_lines)
+
+    @field_validator("tomorrow_focus")
+    @classmethod
+    def _clean_focus(cls, value: str) -> str:
+        return value.strip()
+
+
+class JournalEntryOut(BaseModel):
+    id: int
+    entry_date: str
+    mood: Optional[int] = None
+    energy: Optional[int] = None
+    gratitude: list[str] = Field(default_factory=list)
+    wins: list[str] = Field(default_factory=list)
+    tomorrow_focus: str = ""
+    created_at: str
+    updated_at: str
+
+
+class JournalWeek(BaseModel):
+    week_start: str  # Monday
+    week_end: str  # Sunday
+    entries: int
+    # Averages over journalled days only; null when no entry that
+    # week recorded the scale — missing days are never mood 0.
+    average_mood: Optional[float]
+    average_energy: Optional[float]
+    focus_minutes: float  # completed sessions, counted minutes
+    habit_checkins: int
+
+
+class JournalCorrelation(BaseModel):
+    # Pearson r, descriptive only. Null (with reason) below the
+    # minimum paired days or when either side never varies.
+    r: Optional[float]
+    paired_days: int
+    reason: Optional[str] = None
+
+
+class JournalCorrelations(BaseModel):
+    mood_vs_focus_minutes: JournalCorrelation
+    mood_vs_habit_checkins: JournalCorrelation
+    energy_vs_focus_minutes: JournalCorrelation
+    energy_vs_habit_checkins: JournalCorrelation
+
+
+class JournalGroupedAverage(BaseModel):
+    days_with: int
+    average_with: Optional[float]
+    days_without: int
+    average_without: Optional[float]
+
+
+class JournalGroupedAverages(BaseModel):
+    mood_on_focus_days: JournalGroupedAverage
+    mood_on_habit_checkin_days: JournalGroupedAverage
+
+
+class JournalTrendResponse(BaseModel):
+    date: str  # reference date the trend is as of
+    weeks: int
+    window_start: str
+    window_end: str
+    entries_in_window: int
+    average_mood: Optional[float]
+    average_energy: Optional[float]
+    weekly: list[JournalWeek]
+    correlations: JournalCorrelations
+    grouped_averages: JournalGroupedAverages
+    note: str

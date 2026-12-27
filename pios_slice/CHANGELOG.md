@@ -4,6 +4,62 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Daily journal: mood/energy, gratitude, wins, trend
+
+- **Commit:** recorded after push.
+- **What:** New `journal_entries` table (created in place on
+  older databases; UNIQUE entry_date — one entry per calendar
+  date, re-saving updates it in place preserving id/created_at)
+  and endpoints in new `app/journal.py` + routes: `POST /journal`
+  (date default today, backfill allowed, >1 day future is 422;
+  mood/energy self-reported 1–5, either may be blank; gratitude
+  and wins lists trimmed/deduped, tomorrow_focus one line),
+  `GET /journal` (recent first), `GET/DELETE /journal/{date}`,
+  and `GET /journal/trend` (`?date=` as-of, `?weeks=` 1–12
+  default 4): Monday–Sunday weekly entry counts and average
+  mood/energy over journalled days only, recorded focus minutes
+  (completed sessions, counted minutes) and habit check-ins per
+  week, grouped averages (mood on recorded-focus days vs none,
+  habit-check-in days vs none, with day counts), and Pearson
+  correlations of mood/energy against same-day recorded focus
+  minutes and habit check-ins. Demo UI gained a Daily journal
+  card: date/mood/energy/gratitude/wins/tomorrow-focus form
+  (prefilled from the selected date's entry), recent entries
+  list, and a trend line with weekly average and correlations.
+  Demo seed now adds 7 labelled journal entries over the past
+  week (today left blank for the user).
+- **Why:** Tasks, focus, and habits record what was done; nothing
+  recorded how the day felt or what to carry into tomorrow. A
+  one-minute journal closes that loop and lets the weekly review
+  sit next to mood/energy context instead of only output counts.
+- **Honest label:** mood/energy are **self-reported and may be
+  blank** — never inferred from tasks, focus, or text, and a
+  missing day is excluded from averages, never counted as mood
+  0. Correlations are **descriptive only: correlation is not
+  causation**. They pair journalled days with what PIOS recorded
+  that day (no recorded focus = 0 recorded minutes, not a claim
+  about the whole day), need at least 5 paired days and
+  variation on both sides or `r` is `null` with the reason
+  stated, and carry the not-a-diagnosis / not-medical-advice
+  caveat in the API note, README, and UI. Journal entries are
+  not yet in export/import — roadmap, stated in README.
+- **Tests/CI:** 61 pytest tests passed locally (56 existing + 5
+  new: CRUD/upsert-same-date/validation/future-422/delete,
+  weekly averages with empty-week nulls + focus/habit weekly
+  totals + correlations/grouped averages on a seeded week,
+  correlation withheld below 5 paired days and without mood
+  variation while energy correlation reports, empty trend + UI
+  markers, pre-journal database gaining the table; seed-count
+  test updated for 7 journal entries). Seed smoke-tested (5
+  notes / 5 tasks / 2 habits / 7 journal entries; trend average
+  mood and mood-vs-habit-checkins r read back). JS syntax
+  checked with `node --check`; zero external assets preserved.
+  CI recorded after push. Screenshots not regenerated (new UI
+  card); fold into the next screenshot refresh.
+- **Next:** Journal + habits + focus sessions in export/import;
+  transformer embeddings behind `rank()`; demo GIF; live-demo
+  hosting decision.
+
 ## 2026-12-27 — Habit tracking: check-ins, streaks, weekly completion
 
 - **Commit:** recorded after push.

@@ -190,6 +190,32 @@ documents every update in
   **no reminder/notification is sent**; check-in dates are
   calendar dates you supply (the UI sends its local date); habits
   are not yet part of export/import — roadmap.
+- **Daily journal:** one entry per calendar date with
+  self-reported **mood and energy (1–5, either may be left blank —
+  forcing a number would fabricate one)**, gratitude and wins
+  lists, and tomorrow's focus. `POST /journal` saves a date
+  (default today; backfilling allowed, more than one day in the
+  future is a 422) and re-saving the same date updates that entry
+  in place; `GET /journal` lists recent entries,
+  `GET/DELETE /journal/{date}` reads/removes one.
+  `GET /journal/trend` (`?date=` as-of, `?weeks=` 1–12, default 4)
+  reports Monday–Sunday weekly entry counts and average
+  mood/energy over journalled days only (a missing day is
+  excluded, never counted as mood 0), recorded focus minutes and
+  habit check-ins per week, grouped averages (mood on
+  recorded-focus days vs none, habit-check-in days vs none), and
+  **Pearson correlations** between mood/energy and same-day
+  recorded focus minutes / habit check-ins. Correlations need at
+  least 5 journalled days and variation on both sides, otherwise
+  `r` is `null` with the reason stated. Honest limits: this is
+  **descriptive only — correlation is not causation**, focus and
+  habits only count what was recorded in PIOS (a day with no
+  recorded focus pairs as 0 recorded minutes, not a claim about
+  the whole day), mood is self-reported, sleep/work/health are
+  not in the data, and it is **not a diagnosis or medical
+  advice**. Nothing about mood is ever inferred from tasks or
+  text. Journal entries are not yet part of export/import —
+  roadmap.
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
@@ -213,6 +239,7 @@ documents every update in
   (add note/task, your-memory list, search with scores, plan,
   approve/reject, reminders, focus timer with browser countdown,
   weekly review, knowledge graph, habits with check-in/streaks,
+  daily journal with mood/energy trend,
   mark-done with
   next-occurrence feedback, export download + import preview/apply)
   with no
@@ -259,6 +286,7 @@ Layering: `app/main.py` (routes) → `app/store.py` (SQLite),
 `app/graph.py` (knowledge-graph derivation),
 `app/focus.py` (focus-session counting rules + stats),
 `app/habits.py` (habit streak/weekly-completion rules),
+`app/journal.py` (journal trend/correlation rules),
 `app/portability.py` (export/import),
 `app/models.py` (schemas).
 
@@ -298,9 +326,12 @@ Then open <http://localhost:8000/> and:
 
 1. **Search** `spring boot` — seeded notes/tasks come back ranked
    with scores.
-2. **Check Today's plan, Reminders, Focus session, Habits, Weekly
-   review and the Knowledge graph** — the seeded DSA habit has a
-   streak at risk today; check in to extend it. Start a 1-minute
+2. **Check Today's plan, Reminders, Focus session, Habits, Daily
+   journal, Weekly review and the Knowledge graph** — the seeded
+   DSA habit has a streak at risk today; check in to extend it.
+   The seeded journal week (labelled demo entries, today left
+   blank) shows the mood/energy trend card; write today's entry
+   to see it update. Start a 1-minute
    focus session on a
    seeded task to see the browser countdown and today/week stats,
    seeded tasks ranked with priority scores
@@ -350,6 +381,9 @@ a seeded local run, regenerated as the UI changes.
 | GET / PATCH / DELETE | `/habits/{id}` | One habit / rename, retarget, archive-unarchive / hard-delete with check-ins |
 | POST / GET | `/habits/{id}/checkins` | Check in for a date (duplicate 409, future 422, archived 409) / list check-ins |
 | DELETE | `/habits/{id}/checkins/{date}` | Undo a check-in |
+| POST / GET | `/journal?limit=` | Save a day's entry (one per date, re-save updates; mood/energy 1–5 or blank) / list recent entries |
+| GET | `/journal/trend?date=&weeks=` | Weekly mood/energy averages + descriptive correlations with recorded focus minutes and habit check-ins (r withheld below 5 paired days; not causation) |
+| GET / DELETE | `/journal/{date}` | One day's entry / delete it |
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
@@ -377,6 +411,9 @@ curl -X POST localhost:8000/habits -H 'content-type: application/json' \
   -d '{"name":"DSA practice","target_per_week":5}'
 curl -X POST localhost:8000/habits/1/checkins -H 'content-type: application/json' -d '{}'
 curl localhost:8000/habits
+curl -X POST localhost:8000/journal -H 'content-type: application/json' \
+  -d '{"mood":4,"energy":3,"gratitude":["family call"],"wins":["finished SQL revision"],"tomorrow_focus":"Apply to two backend roles"}'
+curl 'localhost:8000/journal/trend?weeks=4'
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
   -d '{"goal":"Apply for backend job roles"}'
 curl -X POST localhost:8000/approvals/1/approve
@@ -393,6 +430,12 @@ pytest -q
 ```
 
 Covers note/task CRUD and delete, status pipeline + filtering,
+journal (save/upsert-same-date/validation/future-422/delete,
+weekly mood/energy averages with missing days excluded,
+correlations with recorded focus minutes and habit check-ins,
+r withheld below 5 paired days and without variation, grouped
+averages, empty trend, pre-journal database gaining the table,
+UI markers),
 habits (CRUD + validation, check-in/duplicate-409/future-422/undo,
 today-grace streak at risk vs broken after a missed day, longest
 streaks, weekly completion capped at 100% with week-streak

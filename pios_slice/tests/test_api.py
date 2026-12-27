@@ -159,7 +159,8 @@ def test_seed_demo_creates_expected_counts(tmp_path):
 
     store = Store(str(tmp_path / "seed.db"))
     result = seed_demo.seed(store)
-    assert result == {"seeded": True, "notes": 5, "tasks": 5, "habits": 2}
+    assert result == {"seeded": True, "notes": 5, "tasks": 5,
+                      "habits": 2, "journal": 7}
     assert len(store.list_notes()) == 5
     assert len(store.list_tasks()) == 5
     assert all(n["title"].startswith("Demo:") for n in store.list_notes())
@@ -1614,3 +1615,184 @@ def test_habit_tables_created_on_pre_habit_database(tmp_path):
     assert store.add_checkin(habit["id"], "2026-12-27") is None
     assert store.delete_habit(habit["id"]) is True
     assert store.list_checkins(habit["id"]) == []
+
+
+def test_journal_crud_upsert_and_validation(client):
+    r = client.post("/journal", json={
+        "entry_date": "2026-12-26", "mood": 4, "energy": 3,
+        "gratitude": [" family call ", "", "family call"],
+        "wins": ["finished SQL revision"],
+        "tomorrow_focus": " apply to two roles "})
+    assert r.status_code == 201
+    entry = r.json()
+    assert entry["gratitude"] == ["family call"]  # trimmed/deduped
+    assert entry["tomorrow_focus"] == "apply to two roles"
+
+    # Saving the same date updates in place: same id, no duplicate.
+    r = client.post("/journal", json={
+        "entry_date": "2026-12-26", "mood": 5, "energy": 4,
+        "wins": ["finished SQL revision", "mock interview"]})
+    assert r.json()["id"] == entry["id"]
+    assert r.json()["mood"] == 5
+    assert r.json()["created_at"] == entry["created_at"]
+    assert len(client.get("/journal").json()) == 1
+    assert client.get("/journal/2026-12-26").json()["energy"] == 4
+
+    # Blank mood/energy is allowed (never forced/fabricated);
+    # out-of-scale and far-future dates are 422.
+    r = client.post("/journal", json={"entry_date": "2026-12-25",
+                                      "wins": ["rested"]})
+    assert r.status_code == 201
+    assert r.json()["mood"] is None
+    assert client.post("/journal", json={"mood": 6}).status_code == 422
+    assert client.post("/journal", json={"energy": 0}).status_code == 422
+    assert client.post("/journal", json={
+        "entry_date": "2999-01-01"}).status_code == 422
+
+    # List is newest first; delete is a real delete.
+    assert [e["entry_date"] for e in client.get("/journal").json()] == \
+        ["2026-12-26", "2026-12-25"]
+    assert client.delete("/journal/2026-12-26").status_code == 204
+    assert client.get("/journal/2026-12-26").status_code == 404
+    assert client.delete("/journal/2026-12-26").status_code == 404
+
+
+def _seed_journal_week(store):
+    """Journal Mon 21 - Sun 27 Dec 2026 with rising mood, completed
+    focus minutes and habit check-ins on the same days."""
+    moods = [2, 3, 4, 5, 4, 3, 5]
+    energies = [2, 3, 3, 4, 5, 4, 5]
+    focus_minutes = [0, 20, 30, 40, 30, 20, 50]
+    for offset in range(7):
+        day = f"2026-12-{21 + offset}"
+        store.upsert_journal_entry(day, mood=moods[offset],
+                                   energy=energies[offset],
+                                   wins=[f"win {offset}"])
+        if focus_minutes[offset]:
+            session = store.start_focus(
+                None, "demo focus", 60,
+                started_at=f"{day}T09:00:00+00:00")
+            end_minute = focus_minutes[offset]
+            store.end_focus(
+                session["id"], "completed",
+                ended_at=f"{day}T09:{end_minute:02d}:00+00:00"
+                if end_minute < 60 else f"{day}T10:00:00+00:00")
+    habit = store.add_habit("DSA practice", "", 5)
+    walk = store.add_habit("Morning walk", "", 3)
+    for day in ("2026-12-23", "2026-12-24", "2026-12-25",
+                "2026-12-27"):
+        store.add_checkin(habit["id"], day)
+    for day in ("2026-12-24", "2026-12-27"):
+        store.add_checkin(walk["id"], day)
+
+
+def test_journal_trend_weekly_and_correlations(tmp_path):
+    store = Store(str(tmp_path / "journal.db"))
+    _seed_journal_week(store)
+    with TestClient(create_app(store)) as c:
+        trend = c.get("/journal/trend",
+                      params={"date": "2026-12-27", "weeks": 2}).json()
+    assert trend["window_start"] == "2026-12-14"
+    assert trend["entries_in_window"] == 7
+    assert trend["average_mood"] == round(26 / 7, 2)
+    assert trend["average_energy"] == round(26 / 7, 2)
+    previous, current = trend["weekly"]
+    # Empty week: null averages, never mood 0 for missing days.
+    assert previous == {"week_start": "2026-12-14",
+                        "week_end": "2026-12-20", "entries": 0,
+                        "average_mood": None, "average_energy": None,
+                        "focus_minutes": 0, "habit_checkins": 0}
+    assert current["entries"] == 7
+    assert current["average_mood"] == round(26 / 7, 2)
+    assert current["focus_minutes"] == 190
+    assert current["habit_checkins"] == 6
+
+    corr = trend["correlations"]
+    assert corr["mood_vs_focus_minutes"]["paired_days"] == 7
+    assert corr["mood_vs_focus_minutes"]["r"] > 0.8
+    assert corr["mood_vs_habit_checkins"]["r"] > 0.5
+    assert corr["energy_vs_focus_minutes"]["r"] is not None
+    grouped = trend["grouped_averages"]["mood_on_focus_days"]
+    assert grouped == {"days_with": 6, "average_with": 4.0,
+                       "days_without": 1, "average_without": 2.0}
+    assert "not causation" in trend["note"]
+    assert "descriptive" in trend["note"]
+
+
+def test_journal_trend_insufficient_and_no_variation(tmp_path):
+    store = Store(str(tmp_path / "journal2.db"))
+    # Three journalled days: averages report, correlation withheld.
+    for offset, mood in enumerate((2, 4, 5)):
+        store.upsert_journal_entry(f"2026-12-{25 + offset}", mood=mood)
+    with TestClient(create_app(store)) as c:
+        trend = c.get("/journal/trend",
+                      params={"date": "2026-12-27"}).json()
+    corr = trend["correlations"]["mood_vs_focus_minutes"]
+    assert corr["r"] is None
+    assert corr["paired_days"] == 3
+    assert "at least 5" in corr["reason"]
+    assert trend["average_mood"] == round(11 / 3, 2)
+
+    # Five days but mood never varies: r is undefined, not 0 or 1.
+    store = Store(str(tmp_path / "journal3.db"))
+    for offset in range(5):
+        day = f"2026-12-{23 + offset}"
+        store.upsert_journal_entry(day, mood=3, energy=offset + 1)
+        session = store.start_focus(
+            None, "focus", 60, started_at=f"{day}T09:00:00+00:00")
+        store.end_focus(session["id"], "completed",
+                        ended_at=f"{day}T09:{10 + offset * 10:02d}:00+00:00")
+    with TestClient(create_app(store)) as c:
+        trend = c.get("/journal/trend",
+                      params={"date": "2026-12-27"}).json()
+    corr = trend["correlations"]["mood_vs_focus_minutes"]
+    assert corr["r"] is None
+    assert "no variation" in corr["reason"]
+    # Energy varies and rises with focus minutes: r is reported.
+    assert trend["correlations"]["energy_vs_focus_minutes"]["r"] > 0.9
+
+
+def test_journal_trend_empty_and_ui(client):
+    trend = client.get("/journal/trend").json()
+    assert trend["entries_in_window"] == 0
+    assert trend["average_mood"] is None
+    assert trend["average_energy"] is None
+    assert len(trend["weekly"]) == 4
+    assert all(w["entries"] == 0 for w in trend["weekly"])
+    assert trend["correlations"]["mood_vs_focus_minutes"]["r"] is None
+    assert client.get("/journal/trend",
+                      params={"weeks": 13}).status_code == 422
+    assert client.get("/journal").json() == []
+
+    html = client.get("/").text
+    for marker in ("Daily journal", 'id="journal-form"',
+                   'id="journal-date"', 'id="journal-mood"',
+                   'id="journal-energy"', 'id="journal-gratitude"',
+                   'id="journal-wins"', 'id="journal-tomorrow"',
+                   'id="journal-list"', 'id="journal-trend"',
+                   'id="refresh-journal"', "not causation"):
+        assert marker in html
+
+
+def test_journal_table_created_on_pre_journal_database(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', "
+        "tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO notes(title, body, tags, created_at) "
+        "VALUES ('old note', '', '[]', '2026-12-20T09:00:00+00:00')")
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert [n["title"] for n in store.list_notes()] == ["old note"]
+    entry = store.upsert_journal_entry("2026-12-27", mood=4,
+                                       wins=["upgraded"])
+    assert entry["mood"] == 4
+    assert store.get_journal_entry("2026-12-27")["wins"] == ["upgraded"]
+    assert store.delete_journal_entry("2026-12-27") is True
+    assert store.list_journal_entries() == []
