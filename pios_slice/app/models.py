@@ -538,3 +538,57 @@ class WeeklyReviewResponse(BaseModel):
     next_week: ReviewNextWeek
     lists_truncated: bool = False
     note: str
+
+
+# -- knowledge graph -----------------------------------------------------
+# GET /graph is a derived, read-only view over existing notes/tasks/
+# tags (see app/graph.py): tagged, shared-tag, similarity (same
+# hybrid lexical + local LSA scoring as search), and exact-title
+# mention edges. Nothing is stored for the graph itself.
+
+
+class GraphNode(BaseModel):
+    id: str  # "note:{id}" | "task:{id}" | "tag:{lowercased tag}"
+    kind: str  # note | task | tag
+    ref_id: Optional[int]  # note/task id; null for tag nodes
+    label: str
+    tags: list[str]
+    status: Optional[str]  # task status; null for notes/tags
+    degree: int  # edges touching this node
+
+
+class GraphEdge(BaseModel):
+    source: str
+    target: str
+    type: str  # tagged | shared_tag | similar | mentions
+    weight: float  # shared-tag count, similarity score, or 1
+    label: str
+    # Similarity breakdown; null on non-similar edges.
+    score: Optional[float] = None
+    word_score: Optional[float] = None
+    char_score: Optional[float] = None
+    embedding_score: Optional[float] = None
+
+
+class GraphSummary(BaseModel):
+    notes: int
+    tasks: int
+    tags: int
+    nodes: int
+    edges: int
+    tagged_edges: int
+    shared_tag_edges: int
+    similar_edges: int
+    mention_edges: int
+    isolated_nodes: int
+    total_items: int  # notes+tasks before any limit truncation
+
+
+class GraphResponse(BaseModel):
+    threshold: float
+    limit: int
+    truncated: bool
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+    summary: GraphSummary
+    note: str

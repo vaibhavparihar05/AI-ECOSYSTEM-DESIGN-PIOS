@@ -996,3 +996,230 @@ def test_weekly_timestamps_migration_and_export_import(tmp_path):
                        params={"date": "2026-12-27"}).json()
         assert review["summary"]["completed"] == 1  # unchanged
         assert review["summary"]["completed_unknown_date"] == 1
+
+
+# -- knowledge graph -------------------------------------------------------
+
+
+def _edges(data, edge_type):
+    return [e for e in data["edges"] if e["type"] == edge_type]
+
+
+def test_graph_nodes_tagged_and_shared_tag_edges(client):
+    client.post("/notes", json={
+        "title": "Spring Boot interview prep",
+        "body": "JWT auth with BCrypt", "tags": ["Java", "interview"]})
+    client.post("/tasks", json={
+        "title": "Revise security filter chain",
+        "detail": "JWT practice", "tags": ["java", "career"]})
+    client.post("/notes", json={
+        "title": "Cooking", "body": "rice and dal", "tags": ["food"]})
+    data = client.get("/graph").json()
+
+    kinds = {(n["kind"], n["label"]) for n in data["nodes"]}
+    assert ("note", "Spring Boot interview prep") in kinds
+    assert ("task", "Revise security filter chain") in kinds
+    # Tag identity is case-insensitive: Java/java is one tag node,
+    # labelled with the first-seen spelling.
+    tag_nodes = [n for n in data["nodes"] if n["kind"] == "tag"]
+    assert {n["id"] for n in tag_nodes} == {
+        "tag:java", "tag:interview", "tag:career", "tag:food"}
+    assert [n["label"] for n in tag_nodes if n["id"] == "tag:java"] == ["Java"]
+
+    tagged = {(e["source"], e["target"]) for e in _edges(data, "tagged")}
+    assert ("note:1", "tag:java") in tagged
+    assert ("task:1", "tag:java") in tagged
+    assert len(tagged) == 5
+
+    shared = _edges(data, "shared_tag")
+    assert len(shared) == 1
+    assert {shared[0]["source"], shared[0]["target"]} == {"note:1", "task:1"}
+    assert shared[0]["weight"] == 1
+    assert shared[0]["label"] == "Java"
+
+    summary = data["summary"]
+    assert summary["notes"] == 2 and summary["tasks"] == 1
+    assert summary["tags"] == 4 and summary["nodes"] == 7
+    assert summary["edges"] == len(data["edges"])
+    assert summary["total_items"] == 3 and data["truncated"] is False
+    # Degree counts every edge touching the node.
+    note = next(n for n in data["nodes"] if n["id"] == "note:1")
+    assert note["degree"] == sum(
+        1 for e in data["edges"]
+        if "note:1" in (e["source"], e["target"]))
+    assert "read-only" in data["note"]
+    # Deterministic: same memory, same graph.
+    assert client.get("/graph").json() == data
+    # Read-only: graphing created nothing.
+    assert len(client.get("/notes").json()) == 2
+    assert len(client.get("/tasks").json()) == 1
+
+
+def test_graph_similarity_threshold_and_breakdown(client):
+    client.post("/notes", json={
+        "title": "Spring Boot interview prep",
+        "body": "JWT auth BCrypt security filter chain Spring Boot"})
+    client.post("/tasks", json={
+        "title": "Revise Spring Boot security",
+        "detail": "JWT filter chain and BCrypt practice"})
+    client.post("/notes", json={
+        "title": "Cooking", "body": "rice dal recipe kitchen spices"})
+    client.post("/notes", json={
+        "title": "Groceries", "body": "milk bread eggs market shopping"})
+
+    data = client.get("/graph").json()  # default threshold 0.25
+    similar = _edges(data, "similar")
+    pairs = [{e["source"], e["target"]} for e in similar]
+    assert {"note:1", "task:1"} in pairs
+    assert {"note:1", "note:2"} not in pairs  # unrelated cooking note
+    edge = next(e for e in similar
+                if {e["source"], e["target"]} == {"note:1", "task:1"})
+    assert edge["score"] >= 0.25
+    assert edge["weight"] == edge["score"]
+    # Same recipe as search: 0.70*(0.65*word + 0.35*char) + 0.30*emb
+    # (4 documents, so local LSA embeddings are active).
+    expected = (0.70 * (0.65 * edge["word_score"]
+                        + 0.35 * edge["char_score"])
+                + 0.30 * edge["embedding_score"])
+    assert abs(edge["score"] - expected) < 0.002
+    # Non-similar edges carry no breakdown.
+    assert all(e["score"] is None for e in data["edges"]
+               if e["type"] != "similar")
+
+    # A strict threshold above the pair's score removes the edge;
+    # a loose one keeps at least as many similar edges.
+    strict = client.get("/graph", params={"threshold": 0.99}).json()
+    assert _edges(strict, "similar") == []
+    loose = client.get("/graph", params={"threshold": 0.0}).json()
+    assert len(_edges(loose, "similar")) >= len(similar)
+    assert loose["threshold"] == 0.0
+    # Out-of-range thresholds are rejected, not clamped silently.
+    assert client.get("/graph",
+                      params={"threshold": 1.5}).status_code == 422
+    assert client.get("/graph",
+                      params={"threshold": -0.1}).status_code == 422
+
+
+def test_graph_mention_links_phrase_and_wikilink(client):
+    client.post("/notes", json={
+        "title": "Spring Boot interview prep",
+        "body": "JWT auth questions"})
+    client.post("/tasks", json={
+        "title": "Revise security",
+        "detail": "Work through Spring Boot interview prep before Friday"})
+    client.post("/tasks", json={
+        "title": "Apply to backend roles", "detail": "Pune first"})
+    client.post("/notes", json={
+        "title": "Job hunt plan",
+        "body": "Next step: [[Apply to Backend Roles]] this week"})
+    client.post("/notes", json={
+        "title": "SQL", "body": "joins and group by"})
+    client.post("/tasks", json={
+        "title": "Practise queries",
+        "detail": "SQL drills and mysql indexing"})
+
+    data = client.get("/graph").json()
+    mentions = {(e["source"], e["target"])
+                for e in _edges(data, "mentions")}
+    # Plain-phrase mention, task -> note.
+    assert ("task:1", "note:1") in mentions
+    # Wikilink mention, case-insensitive, note -> task.
+    assert ("note:2", "task:2") in mentions
+    # "SQL" is too short to mention-match, and "mysql" must not
+    # count as mentioning it anyway.
+    assert ("task:3", "note:3") not in mentions
+    # No self-mentions, ever.
+    assert all(src != dst for src, dst in mentions)
+    edge = next(e for e in _edges(data, "mentions")
+                if e["source"] == "task:1")
+    assert "Spring Boot interview prep" in edge["label"]
+
+
+def test_graph_empty_store_and_ui(client):
+    data = client.get("/graph").json()
+    assert data["nodes"] == [] and data["edges"] == []
+    assert data["summary"]["nodes"] == 0
+    assert data["summary"]["isolated_nodes"] == 0
+    assert data["truncated"] is False
+
+    # An untagged, unmentioned item is an isolated node, still shown.
+    client.post("/notes", json={"title": "Lonely thought",
+                                "body": "nothing links here yet"})
+    data = client.get("/graph").json()
+    assert len(data["nodes"]) == 1
+    assert data["nodes"][0]["degree"] == 0
+    assert data["summary"]["isolated_nodes"] == 1
+
+    html = client.get("/").text
+    for marker in ("Knowledge graph", "refresh-graph",
+                   "graph-threshold", "Similarity threshold",
+                   "not transformer embeddings", "[[wikilink]]",
+                   "graph-legend", "loadGraph"):
+        assert marker in html
+    # Zero external assets, as everywhere in the demo UI.
+    assert "http://" not in html and "https://" not in html
+
+
+def test_graph_limit_truncates_to_most_recent(tmp_path):
+    store = Store(str(tmp_path / "graph.db"))
+    for i in range(3):
+        store.add_note(f"Note {i}", "body", ["shared"],
+                       created_at=f"2026-12-2{i}T09:00:00+00:00")
+    store.add_task("Recent task", "detail", "todo", None, ["shared"],
+                   created_at="2026-12-27T09:00:00+00:00")
+    with TestClient(create_app(store)) as c:
+        data = c.get("/graph", params={"limit": 2}).json()
+        assert data["truncated"] is True
+        assert data["summary"]["total_items"] == 4
+        labels = {n["label"] for n in data["nodes"]
+                  if n["kind"] in ("note", "task")}
+        # Most recent two items win, regardless of kind.
+        assert labels == {"Recent task", "Note 2"}
+        # Edges only reference nodes that survived truncation.
+        node_ids = {n["id"] for n in data["nodes"]}
+        assert all(e["source"] in node_ids and e["target"] in node_ids
+                   for e in data["edges"])
+        assert c.get("/graph", params={"limit": 0}).status_code == 422
+        assert c.get("/graph",
+                     params={"limit": 501}).status_code == 422
+
+
+def test_pairwise_similarity_units():
+    from app.search import pairwise_similarities
+
+    docs = [
+        {"kind": "note", "id": 1, "title": "Car service",
+         "text": "car engine oil change garage"},
+        {"kind": "note", "id": 2, "title": "Car service",
+         "text": "car engine oil change garage"},
+        {"kind": "note", "id": 3, "title": "Cooking",
+         "text": "rice dal recipe kitchen"},
+    ]
+    pairs = pairwise_similarities(docs)
+    by_pair = {(p["i"], p["j"]): p for p in pairs}
+    # Identical documents score (near) 1 on the lexical recipe;
+    # 3 documents is below the LSA minimum, so embedding stays 0.
+    assert by_pair[(0, 1)]["score"] > 0.99
+    assert by_pair[(0, 1)]["embedding_score"] == 0.0
+    # Unrelated pair is absent or far below any sane threshold.
+    assert by_pair.get((0, 2), {"score": 0})["score"] < 0.25
+    assert pairwise_similarities(docs[:1]) == []
+    assert pairwise_similarities([]) == []
+
+
+def test_graph_ubiquitous_tag_does_not_hairball(client):
+    # A tag on almost everything (like the demo seed's "demo")
+    # keeps its tag node + tagged edges but creates no shared-tag
+    # edges; a meaningful shared tag still links.
+    for i in range(5):
+        tags = ["demo"] + (["career"] if i < 2 else [])
+        client.post("/notes", json={
+            "title": f"Seeded note {i}", "body": f"unique topic {i}",
+            "tags": tags})
+    data = client.get("/graph").json()
+    shared = _edges(data, "shared_tag")
+    assert len(shared) == 1
+    assert shared[0]["label"] == "career"
+    tagged_demo = [e for e in _edges(data, "tagged")
+                   if e["target"] == "tag:demo"]
+    assert len(tagged_demo) == 5

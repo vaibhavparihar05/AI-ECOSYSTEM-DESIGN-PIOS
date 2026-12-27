@@ -99,6 +99,18 @@
   .row button{margin-top:0}
   .actions{display:flex;gap:.6rem;flex-wrap:wrap}
   .actions button{margin-top:.6rem}
+  /* Knowledge graph */
+  .graph-wrap{border:1px solid var(--border);border-radius:14px;background:var(--bg);overflow:hidden}
+  .graph-wrap svg{display:block;width:100%;height:auto}
+  .graph-legend{display:flex;flex-wrap:wrap;gap:.5rem 1.1rem;margin:.7rem 0 0;color:var(--muted);font-size:.85rem;font-weight:600}
+  .graph-legend .sw{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:.35rem;vertical-align:-1px}
+  .graph-legend .ln{display:inline-block;width:22px;border-top:3px solid var(--muted);margin-right:.35rem;vertical-align:middle}
+  .graph-node{cursor:pointer}
+  .graph-node text{fill:var(--text);font-size:11px;font-weight:600;pointer-events:none}
+  .graph-node:focus-visible{outline:none}
+  .graph-node:focus-visible circle,.graph-node:focus-visible rect{stroke:var(--accent-3);stroke-width:3}
+  .graph-dim{opacity:.15}
+  .graph-detail{margin-top:.7rem}
   footer{margin-top:1.6rem;padding-top:1.1rem;border-top:1px solid var(--border);color:var(--muted);font-size:.9rem;
     display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
   footer a{color:var(--accent);font-weight:700}
@@ -218,6 +230,29 @@
     </section>
 
     <section class="card wide">
+      <div class="row"><h2><span class="ic violet" aria-hidden="true">◎</span>Knowledge graph</h2>
+      <button type="button" class="secondary" id="refresh-graph">Refresh</button></div>
+      <p class="hint">How your notes, tasks and tags connect: shared tags, similarity (same hybrid + local LSA scoring as search — not transformer embeddings), and exact-title mentions (plain phrase or [[wikilink]]). Derived and read-only; click a node to see its connections.</p>
+      <label for="graph-threshold">Similarity threshold</label>
+      <select id="graph-threshold">
+        <option value="0.15">Loose (0.15)</option>
+        <option value="0.25" selected>Default (0.25)</option>
+        <option value="0.4">Strict (0.40)</option>
+      </select>
+      <div class="graph-wrap" id="graph-wrap" aria-live="polite"></div>
+      <div class="graph-legend" aria-label="Graph legend">
+        <span><span class="sw" style="background:#7c3aed"></span>Note</span>
+        <span><span class="sw" style="background:#0891b2"></span>Task</span>
+        <span><span class="sw" style="background:#d97706"></span>Tag</span>
+        <span><span class="ln" style="border-color:#94a3b8"></span>Tagged / shared tag</span>
+        <span><span class="ln" style="border-color:#2563eb"></span>Similar</span>
+        <span><span class="ln" style="border-color:#db2777;border-top-style:dashed"></span>Mentions</span>
+      </div>
+      <p class="meta" id="graph-summary"></p>
+      <div class="graph-detail" id="graph-detail" aria-live="polite"></div>
+    </section>
+
+    <section class="card wide">
       <div class="row"><h2><span class="ic blue" aria-hidden="true">▦</span>Your memory</h2>
       <button type="button" class="secondary" id="refresh-memory">Refresh</button></div>
       <div class="cols">
@@ -294,7 +329,7 @@ document.getElementById("note-form").addEventListener("submit", async (e)=>{
     await api("/notes",{method:"POST",body:JSON.stringify({
       title:document.getElementById("note-title").value,
       body:document.getElementById("note-body").value,tags})});
-    e.target.reset(); setStatus("Note saved to local memory."); loadMemory(); loadWeekly();
+    e.target.reset(); setStatus("Note saved to local memory."); loadMemory(); loadWeekly(); loadGraph();
   }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("task-form").addEventListener("submit", async (e)=>{
@@ -310,7 +345,7 @@ document.getElementById("task-form").addEventListener("submit", async (e)=>{
       title:document.getElementById("task-title").value,
       detail:document.getElementById("task-detail").value,
       due_date:due||null,tags,recurrence})});
-    e.target.reset(); setStatus("Task saved."); loadMemory(); loadToday(); loadReminders(); loadWeekly();
+    e.target.reset(); setStatus("Task saved."); loadMemory(); loadToday(); loadReminders(); loadWeekly(); loadGraph();
   }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("search-form").addEventListener("submit", async (e)=>{
@@ -459,6 +494,202 @@ async function loadWeekly(){
   }catch(err){ setStatus(String(err)); }
 }
 document.getElementById("refresh-weekly").addEventListener("click", loadWeekly);
+const GRAPH_COLORS = {note:"#7c3aed", task:"#0891b2", tag:"#d97706"};
+const GRAPH_EDGE_COLORS = {tagged:"#94a3b8", shared_tag:"#64748b",
+  similar:"#2563eb", mentions:"#db2777"};
+let graphState = null;
+function graphLayout(nodes, edges, width, height){
+  // Deterministic force-ish layout: seeded on a circle (grouped by
+  // kind), then fixed repulsion/spring iterations. No randomness,
+  // so the same memory always draws the same graph.
+  const cx = width/2, cy = height/2;
+  const kindOffset = {note:0, task:2.1, tag:4.2};
+  const pos = new Map();
+  const byKind = {note:0, task:0, tag:0};
+  const totals = {note:0, task:0, tag:0};
+  nodes.forEach(n=>{ totals[n.kind]++; });
+  nodes.forEach(n=>{
+    const i = byKind[n.kind]++;
+    const angle = kindOffset[n.kind] +
+      (totals[n.kind] ? (i/totals[n.kind])*Math.PI*2 : 0);
+    const radius = Math.min(width,height)*0.36;
+    pos.set(n.id,{x:cx+Math.cos(angle)*radius,
+                  y:cy+Math.sin(angle)*radius*0.82, vx:0, vy:0});
+  });
+  const springs = edges.map(e=>({a:e.source,b:e.target,
+    rest:e.type==="tagged" ? 80 : 150}));
+  for(let step=0; step<260; step++){
+    const ids = [...pos.keys()];
+    for(let i=0;i<ids.length;i++){
+      for(let j=i+1;j<ids.length;j++){
+        const a = pos.get(ids[i]), b = pos.get(ids[j]);
+        let dx = a.x-b.x, dy = a.y-b.y;
+        let d2 = dx*dx+dy*dy;
+        if(d2 < 1){ dx = (i-j)||1; dy = 1; d2 = dx*dx+dy*dy; }
+        const force = 2600/d2, d = Math.sqrt(d2);
+        a.vx += dx/d*force; a.vy += dy/d*force;
+        b.vx -= dx/d*force; b.vy -= dy/d*force;
+      }
+    }
+    springs.forEach(s=>{
+      const a = pos.get(s.a), b = pos.get(s.b);
+      if(!a || !b) return;
+      const dx = b.x-a.x, dy = b.y-a.y;
+      const d = Math.max(1, Math.hypot(dx,dy));
+      const force = (d-s.rest)*0.012;
+      a.vx += dx/d*force; a.vy += dy/d*force;
+      b.vx -= dx/d*force; b.vy -= dy/d*force;
+    });
+    pos.forEach(p=>{
+      p.vx += (cx-p.x)*0.002; p.vy += (cy-p.y)*0.002;
+      p.x += Math.max(-14, Math.min(14, p.vx));
+      p.y += Math.max(-14, Math.min(14, p.vy));
+      p.vx *= 0.72; p.vy *= 0.72;
+      p.x = Math.max(46, Math.min(width-46, p.x));
+      p.y = Math.max(30, Math.min(height-30, p.y));
+    });
+  }
+  return pos;
+}
+function selectGraphNode(nodeId){
+  const detail = document.getElementById("graph-detail");
+  detail.replaceChildren();
+  document.querySelectorAll(".graph-node,.graph-edge").forEach(n=>{
+    n.classList.remove("graph-dim");
+  });
+  if(!nodeId || !graphState){ graphState.selected = null; return; }
+  graphState.selected = nodeId;
+  const node = graphState.nodes.find(n=>n.id===nodeId);
+  const neighbours = new Set([nodeId]);
+  const links = graphState.edges.filter(e=>{
+    if(e.source===nodeId){ neighbours.add(e.target); return true; }
+    if(e.target===nodeId){ neighbours.add(e.source); return true; }
+    return false;
+  });
+  document.querySelectorAll(".graph-node").forEach(n=>{
+    if(!neighbours.has(n.dataset.nodeId)) n.classList.add("graph-dim");
+  });
+  document.querySelectorAll(".graph-edge").forEach(n=>{
+    if(n.dataset.source!==nodeId && n.dataset.target!==nodeId)
+      n.classList.add("graph-dim");
+  });
+  const title = el("h3",null,node.label+" ("+node.kind+
+    (node.status ? ", "+node.status : "")+") — "+node.degree+" connection(s)");
+  detail.appendChild(title);
+  const list = el("ul");
+  if(!links.length)
+    list.appendChild(emptyState("No connections yet — add tags or mention another item's title to link it."));
+  links.forEach(e=>{
+    const otherId = e.source===nodeId ? e.target : e.source;
+    const other = graphState.nodes.find(n=>n.id===otherId);
+    list.appendChild(card(e.type.replace("_"," ")+" · "+
+      (other ? other.label : otherId), e.label));
+  });
+  detail.appendChild(list);
+}
+async function loadGraph(){
+  const wrap = document.getElementById("graph-wrap");
+  const threshold = document.getElementById("graph-threshold").value;
+  try{
+    const data = await api("/graph?threshold="+encodeURIComponent(threshold));
+    graphState = data; graphState.selected = null;
+    document.getElementById("graph-detail").replaceChildren();
+    const s = data.summary;
+    document.getElementById("graph-summary").textContent =
+      s.nodes+" nodes ("+s.notes+" notes · "+s.tasks+" tasks · "+s.tags+
+      " tags) · "+s.edges+" edges ("+s.shared_tag_edges+" shared-tag · "+
+      s.similar_edges+" similar · "+s.mention_edges+" mentions) · "+
+      s.isolated_nodes+" isolated"+
+      (data.truncated ? " · showing most recent items only" : "");
+    wrap.replaceChildren();
+    if(!data.nodes.length){
+      const empty = el("div","empty",
+        "Nothing to graph yet — add a note or task above.");
+      wrap.appendChild(empty);
+      return;
+    }
+    const width = 900, height = 520;
+    const pos = graphLayout(data.nodes, data.edges, width, height);
+    wrap.innerHTML = "<svg></svg>";
+    const svg = wrap.querySelector("svg");
+    const NS = svg.namespaceURI;
+    svg.setAttribute("viewBox","0 0 "+width+" "+height);
+    svg.setAttribute("role","img");
+    svg.setAttribute("aria-label","Knowledge graph with "+s.nodes+
+      " nodes and "+s.edges+" edges. Tab to a node and press Enter for its connections.");
+    data.edges.forEach(e=>{
+      const a = pos.get(e.source), b = pos.get(e.target);
+      if(!a || !b) return;
+      const line = document.createElementNS(NS,"line");
+      line.setAttribute("x1",a.x); line.setAttribute("y1",a.y);
+      line.setAttribute("x2",b.x); line.setAttribute("y2",b.y);
+      line.setAttribute("stroke",GRAPH_EDGE_COLORS[e.type]||"#94a3b8");
+      line.setAttribute("stroke-width",
+        e.type==="similar" ? String(1+e.weight*3) : "1.4");
+      line.setAttribute("stroke-opacity", e.type==="tagged" ? "0.45" : "0.75");
+      if(e.type==="mentions") line.setAttribute("stroke-dasharray","5 4");
+      line.classList.add("graph-edge");
+      line.dataset.source = e.source; line.dataset.target = e.target;
+      const t = document.createElementNS(NS,"title");
+      t.textContent = e.type.replace("_"," ")+": "+e.label;
+      line.appendChild(t);
+      svg.appendChild(line);
+    });
+    data.nodes.forEach(n=>{
+      const p = pos.get(n.id);
+      const g = document.createElementNS(NS,"g");
+      g.classList.add("graph-node");
+      g.dataset.nodeId = n.id;
+      g.setAttribute("tabindex","0");
+      g.setAttribute("role","button");
+      g.setAttribute("aria-label",n.kind+" "+n.label+", "+n.degree+" connections");
+      const r = n.kind==="tag" ? 8+Math.min(7,n.degree)
+                               : 11+Math.min(10,n.degree*1.4);
+      let shape;
+      if(n.kind==="tag"){
+        shape = document.createElementNS(NS,"polygon");
+        shape.setAttribute("points",
+          p.x+","+(p.y-r)+" "+(p.x+r)+","+p.y+" "+p.x+","+(p.y+r)+
+          " "+(p.x-r)+","+p.y);
+      }else if(n.kind==="task"){
+        shape = document.createElementNS(NS,"rect");
+        shape.setAttribute("x",p.x-r); shape.setAttribute("y",p.y-r);
+        shape.setAttribute("width",r*2); shape.setAttribute("height",r*2);
+        shape.setAttribute("rx","6");
+      }else{
+        shape = document.createElementNS(NS,"circle");
+        shape.setAttribute("cx",p.x); shape.setAttribute("cy",p.y);
+        shape.setAttribute("r",r);
+      }
+      shape.setAttribute("fill",GRAPH_COLORS[n.kind]);
+      shape.setAttribute("stroke","var(--surface)");
+      shape.setAttribute("stroke-width","2");
+      g.appendChild(shape);
+      const label = document.createElementNS(NS,"text");
+      label.setAttribute("x",p.x);
+      label.setAttribute("y",p.y+r+14);
+      label.setAttribute("text-anchor","middle");
+      label.textContent = n.label.length>24 ? n.label.slice(0,23)+"…" : n.label;
+      g.appendChild(label);
+      const t = document.createElementNS(NS,"title");
+      t.textContent = n.kind+": "+n.label;
+      g.appendChild(t);
+      const toggle = ()=>selectGraphNode(
+        graphState.selected===n.id ? null : n.id);
+      g.addEventListener("click", toggle);
+      g.addEventListener("keydown", ev=>{
+        if(ev.key==="Enter" || ev.key===" "){ ev.preventDefault(); toggle(); }
+      });
+      svg.appendChild(g);
+    });
+    svg.addEventListener("click", ev=>{
+      if(ev.target===svg) selectGraphNode(null);
+    });
+    wrap.appendChild(svg);
+  }catch(err){ setStatus(String(err)); }
+}
+document.getElementById("refresh-graph").addEventListener("click", loadGraph);
+document.getElementById("graph-threshold").addEventListener("change", loadGraph);
 async function loadMemory(){
   const notesEl = document.getElementById("notes-list");
   const tasksEl = document.getElementById("tasks-list");
@@ -497,7 +728,7 @@ async function loadMemory(){
             setStatus(updated.next_occurrence
               ? "Done. Next occurrence created, due "+updated.next_occurrence.due_date+"."
               : "Task marked done.");
-            loadMemory(); loadToday(); loadReminders(); loadWeekly();
+            loadMemory(); loadToday(); loadReminders(); loadWeekly(); loadGraph();
           }catch(err){ setStatus(String(err)); }
         });
         actions.appendChild(btn);
@@ -529,7 +760,7 @@ async function runImport(dryRun){
       {method:"POST",body:JSON.stringify(payload)});
     out.textContent = importSummary(r);
     setStatus(r.dry_run ? "Import preview ready — nothing written yet." : "Import applied.");
-    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); loadReminders(); loadWeekly(); }
+    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); loadReminders(); loadWeekly(); loadGraph(); }
   }catch(err){ out.textContent = String(err); setStatus(String(err)); }
 }
 document.getElementById("export-btn").addEventListener("click", async ()=>{
@@ -552,6 +783,7 @@ loadApprovals();
 loadToday();
 loadReminders();
 loadWeekly();
+loadGraph();
 </script>
 </body>
 </html>

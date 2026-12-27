@@ -163,13 +163,11 @@ def _top_eigenpairs(gram: list[list[float]], dims: int):
     return pairs
 
 
-def _lsa_cosines(query_tokens: list[str],
-                 doc_tokens: list[list[str]]) -> list[float] | None:
-    """Local LSA-embedding cosine of the query against each document.
+def _lsa_factor(doc_tokens: list[list[str]]):
+    """Truncated-SVD factorisation of the corpus, or None if LSA is
+    not applicable (tiny corpus/vocabulary, degenerate factorisation).
 
-    Returns None when LSA is not applicable (tiny corpus, no in-vocabulary
-    query term, degenerate factorisation) so the caller falls back to
-    lexical ranking alone. Scores are clamped to [0, 1].
+    Returns (eigenpairs, normalised TF-IDF columns, vectoriser, vocab).
     """
     n = len(doc_tokens)
     if n < LSA_MIN_DOCS:
@@ -179,10 +177,6 @@ def _lsa_cosines(query_tokens: list[str],
     for vec in doc_vecs:
         vocab.update(vec)
     if len(vocab) < LSA_MIN_DOCS:
-        return None
-    q_vec = _normalised({t: w for t, w in vector(query_tokens).items()
-                          if t in vocab})
-    if not q_vec:
         return None
     # L2-normalised TF-IDF columns: the Gram matrix is then the document
     # cosine matrix, and its eigendecomposition is the truncated SVD of
@@ -198,6 +192,26 @@ def _lsa_cosines(query_tokens: list[str],
     dims = max(2, min(LSA_MAX_DIMS, n - 1, len(vocab) - 1, n // 3))
     pairs = _top_eigenpairs(gram, dims)
     if not pairs:
+        return None
+    return pairs, cols, vector, vocab
+
+
+def _lsa_cosines(query_tokens: list[str],
+                 doc_tokens: list[list[str]]) -> list[float] | None:
+    """Local LSA-embedding cosine of the query against each document.
+
+    Returns None when LSA is not applicable (tiny corpus, no in-vocabulary
+    query term, degenerate factorisation) so the caller falls back to
+    lexical ranking alone. Scores are clamped to [0, 1].
+    """
+    n = len(doc_tokens)
+    factor = _lsa_factor(doc_tokens)
+    if factor is None:
+        return None
+    pairs, cols, vector, vocab = factor
+    q_vec = _normalised({t: w for t, w in vector(query_tokens).items()
+                          if t in vocab})
+    if not q_vec:
         return None
     # Fold the query into latent space: q_hat = S^-1 U^T q, where each
     # left singular vector is u = A v / sigma. Document embeddings are
@@ -269,3 +283,72 @@ def rank(query: str, documents: list[dict]) -> list[dict]:
             "embedding_score": round(embedding_score, 4),
         })
     return sorted(hits, key=lambda h: h["score"], reverse=True)
+
+
+def pairwise_similarities(documents: list[dict]) -> list[dict]:
+    """Pairwise similarity between documents (knowledge-graph edges).
+
+    documents: [{kind, id, title, text}] as in rank(). Returns one
+    entry per pair (i < j, indexes into `documents`) whose combined
+    score is positive, with the same score recipe as search:
+    0.70 * (0.65 * word + 0.35 * char) + 0.30 * LSA embedding when
+    the corpus is large enough for LSA, otherwise the hybrid lexical
+    score alone with embedding_score 0. Word/char components are
+    TF-IDF cosines between the two documents (corpus IDF); the
+    embedding component is the cosine between their local LSA
+    document vectors, clamped to [0, 1] exactly as in rank().
+
+    This is O(n^2) in the number of documents — fine at personal
+    memory scale, and callers cap n (see app/graph.py).
+    """
+    n = len(documents)
+    if n < 2:
+        return []
+    doc_tokens = [_tokens(d["title"] + " " + d["text"]) for d in documents]
+    word_vecs, _ = _tfidf_vectors(doc_tokens)
+    char_vecs, _ = _tfidf_vectors([_char_ngrams(t) for t in doc_tokens])
+    word_cols = [_normalised(v) for v in word_vecs]
+    char_cols = [_normalised(v) for v in char_vecs]
+
+    factor = _lsa_factor(doc_tokens)
+    embeddings: list[list[float]] | None = None
+    if factor is not None:
+        pairs = factor[0]
+        embeddings = [[vec[d] for _, vec in pairs] for d in range(n)]
+
+    def cosine(a: dict, b: dict) -> float:
+        if not a or not b:
+            return 0.0
+        return sum(a[t] * b.get(t, 0.0) for t in a.keys() & b.keys())
+
+    results = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            word_score = cosine(word_cols[i], word_cols[j])
+            char_score = cosine(char_cols[i], char_cols[j])
+            lexical = WORD_WEIGHT * word_score + CHAR_WEIGHT * char_score
+            if embeddings is None:
+                embedding_score = 0.0
+                score = lexical
+            else:
+                a, b = embeddings[i], embeddings[j]
+                a_norm = math.sqrt(sum(v * v for v in a))
+                b_norm = math.sqrt(sum(v * v for v in b))
+                if a_norm < 1e-12 or b_norm < 1e-12:
+                    embedding_score = 0.0
+                else:
+                    raw = (sum(x * y for x, y in zip(a, b))
+                           / (a_norm * b_norm))
+                    embedding_score = min(1.0, max(0.0, raw))
+                score = (LEXICAL_WEIGHT * lexical
+                         + EMBEDDING_WEIGHT * embedding_score)
+            if score <= 0:
+                continue
+            results.append({
+                "i": i, "j": j,
+                "score": round(score, 4),
+                "word_score": round(word_score, 4),
+                "char_score": round(char_score, 4),
+                "embedding_score": round(embedding_score, 4),
+            })
+    return results

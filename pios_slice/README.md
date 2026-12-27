@@ -115,6 +115,30 @@ documents every update in
   reopened task does not count; deleted rows leave no trace), and
   activity days use the date part of the stored UTC timestamps.
   Read-only: nothing is created, moved, decided, or executed.
+- **Knowledge graph:** `GET /graph` derives a read-only graph over
+  existing memory — note, task, and tag nodes (tag identity is
+  case-insensitive) with four edge types: `tagged` (item → tag),
+  `shared_tag` (items sharing tags, weighted by count; a tag on
+  over 60% of items still gets its tag node but creates no
+  shared-tag edges, so a ubiquitous tag cannot hairball the
+  graph), `similar` (pairwise similarity using the exact hybrid
+  lexical + local LSA-embedding recipe search uses, at or above
+  `?threshold=`, default 0.25, with word/char/embedding breakdown),
+  and `mentions` (one item's text mentions another's title, as a
+  plain phrase or `[[wikilink]]`; titles under 4 characters never
+  match). Nodes carry degree counts; the summary reports counts
+  per kind/edge type and isolated nodes. `?limit=` (default 100,
+  max 500) caps items to the most recently created, with
+  `truncated` reported rather than silently dropping items —
+  pairwise similarity is O(n²), fine at personal scale. Honest
+  limits: it is a derived view, nothing is stored for it;
+  similarity is local LSA/lexical, **not transformer embeddings**,
+  so edges only reflect vocabulary your corpus demonstrates;
+  mentions are exact-title matching, not entity recognition —
+  paraphrases do not link. The demo UI draws it as a deterministic
+  SVG graph (same memory, same layout; no external assets) with a
+  legend, threshold selector, and click/keyboard node inspection
+  that highlights neighbours and lists connections.
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
@@ -136,7 +160,8 @@ documents every update in
   preview → import).
 - **Demo UI:** `GET /` serves a single-page vanilla-JS interface
   (add note/task, your-memory list, search with scores, plan,
-  approve/reject, reminders, weekly review, mark-done with
+  approve/reject, reminders, weekly review, knowledge graph,
+  mark-done with
   next-occurrence feedback, export download + import preview/apply)
   with no
   external assets — everything stays local.
@@ -179,6 +204,7 @@ Layering: `app/main.py` (routes) → `app/store.py` (SQLite),
 `app/search.py` (ranking), `app/planner.py` (proposals),
 `app/recurrence.py` (recurring-task date arithmetic + reminders),
 `app/review.py` (weekly review aggregation),
+`app/graph.py` (knowledge-graph derivation),
 `app/portability.py` (export/import),
 `app/models.py` (schemas).
 
@@ -218,10 +244,13 @@ Then open <http://localhost:8000/> and:
 
 1. **Search** `spring boot` — seeded notes/tasks come back ranked
    with scores.
-2. **Check Today's plan, Reminders and Weekly review** — seeded tasks ranked with
-   priority scores and reasons, overdue/soon-due listed by urgency
-   (one seeded task repeats weekly; mark it done in Your memory to
-   see the next occurrence appear). Then **plan** the goal
+2. **Check Today's plan, Reminders, Weekly review and the
+   Knowledge graph** — seeded tasks ranked with priority scores
+   and reasons, overdue/soon-due listed by urgency, and seeded
+   notes/tasks/tags drawn as a clickable SVG graph (try the
+   similarity threshold selector). One seeded task repeats weekly;
+   mark it done in Your memory to see the next occurrence appear.
+   Then **plan** the goal
    `Apply for backend job roles` — proposals appear under Pending
    approvals, matched against the seeded memory.
 3. **Approve or reject** a proposal. Only your decision is recorded;
@@ -253,6 +282,7 @@ a seeded local run, regenerated as the UI changes.
 | POST | `/plan` | Propose next actions for a goal (all pending) |
 | GET | `/plan/today?date=&capacity=&limit=` | Ranked daily plan + overload warnings + approval summary (read-only) |
 | GET | `/review/weekly?date=&limit=` | Monday–Sunday review: completed/created/overdue-carried/decisions, highlights, activity streaks, next-week priorities (read-only) |
+| GET | `/graph?threshold=&limit=` | Knowledge graph over notes/tasks/tags: tagged, shared-tag, similarity, mention edges (derived, read-only) |
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
@@ -270,6 +300,7 @@ curl 'localhost:8000/reminders?within_days=7'
 curl 'localhost:8000/search?q=spring+boot+roles'
 curl 'localhost:8000/plan/today'
 curl 'localhost:8000/review/weekly'
+curl 'localhost:8000/graph?threshold=0.25'
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
   -d '{"goal":"Apply for backend job roles"}'
 curl -X POST localhost:8000/approvals/1/approve
@@ -286,6 +317,12 @@ pytest -q
 ```
 
 Covers note/task CRUD and delete, status pipeline + filtering,
+knowledge graph (note/task/tag nodes, case-insensitive tag
+identity, tagged/shared-tag edges incl. ubiquitous-tag hairball
+guard, similarity threshold + score-breakdown arithmetic,
+phrase/wikilink mention links with short-title and self-mention
+guards, empty/isolated graph, most-recent limit truncation,
+pairwise-similarity units),
 weekly review with seeded dates (completed/created/approval-decision
 counts, overdue carried, next-week planner priorities, highlights/
 top tags, per-day activity and streaks, empty store, limit bounds),

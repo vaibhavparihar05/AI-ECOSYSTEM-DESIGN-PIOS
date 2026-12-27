@@ -4,7 +4,7 @@ Status: in progress. Local-first demo slice of the PIOS vision:
 notes/tasks memory, hybrid lexical + local LSA-embedding search,
 rule-based planner whose proposals
 wait for human approval, recurring tasks + reminders, weekly
-review, JSON
+review, knowledge graph over notes/tasks/tags, JSON
 export/import for backup/portability. No external calls, no
 connectors, no execution, no notifications sent.
 """
@@ -16,9 +16,10 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import planner, portability, recurrence, review
+from . import graph, planner, portability, recurrence, review
 from .models import (
-    ApprovalOut, DailyPlanResponse, ExportPayload, ImportPayload,
+    ApprovalOut, DailyPlanResponse, ExportPayload, GraphResponse,
+    ImportPayload,
     ImportResult, NoteCreate, NoteOut, PlanRequest, PlanResponse,
     RemindersResponse, SearchHit, TaskCreate, TaskOut, TaskStatus,
     WeeklyReviewResponse,
@@ -185,6 +186,23 @@ def create_app(store: Store | None = None) -> FastAPI:
         return review.weekly_review(db().list_notes(), db().list_tasks(),
                                     db().list_approvals(),
                                     reference=review_date, limit=limit)
+
+    # -- knowledge graph -------------------------------------------------
+    @app.get("/graph", response_model=GraphResponse)
+    def knowledge_graph(
+        threshold: float = Query(default=graph.DEFAULT_THRESHOLD,
+                                 ge=0.0, le=1.0),
+        limit: int = Query(default=graph.DEFAULT_LIMIT,
+                           ge=1, le=graph.MAX_LIMIT),
+    ) -> dict:
+        """Derived graph over notes/tasks/tags. Read-only.
+
+        Edges: tagged, shared_tag, similar (pairwise hybrid lexical
+        + local LSA similarity at or above ?threshold=), and
+        mentions (exact-title phrase or [[wikilink]]). ?limit= caps
+        items to the most recent ones; truncation is reported."""
+        return graph.build_graph(db().list_notes(), db().list_tasks(),
+                                 threshold=threshold, limit=limit)
 
     # -- export / import -------------------------------------------------
     @app.get("/export", response_model=ExportPayload)

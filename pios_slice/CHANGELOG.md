@@ -4,6 +4,58 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Knowledge graph over notes, tasks, and tags
+
+- **Commit:** recorded after push.
+- **What:** New `GET /graph` (`?threshold=` default 0.25, 0–1;
+  `?limit=` default 100, max 500) deriving a graph from existing
+  memory in new `app/graph.py`: note/task/tag nodes (tag identity
+  case-insensitive, first-seen spelling as label, degree counts)
+  and four edge types — `tagged` (item → tag), `shared_tag`
+  (items sharing tags, weighted/labelled by the shared tags; a
+  tag on over 60% of items in a corpus of 5+ keeps its tag node
+  but creates no shared-tag edges, so the demo seed's `demo` tag
+  cannot hairball the graph), `similar` (pairwise similarity at
+  or above the threshold, with word/char/embedding breakdown),
+  and `mentions` (directed exact-title links, plain phrase or
+  `[[wikilink]]`, titles under 4 characters never match, no
+  self-mentions). Summary counts per node/edge type, isolated
+  nodes, and `truncated` when the limit keeps only the most
+  recently created items. Similarity reuses search's exact
+  scoring recipe via new `pairwise_similarities()` in
+  `app/search.py` (LSA factorisation factored out of
+  `_lsa_cosines`, behaviour unchanged). Demo UI gained a
+  Knowledge graph card: deterministic force-ish SVG layout (same
+  memory, same drawing; zero external assets), legend, threshold
+  selector, click/keyboard node inspection highlighting
+  neighbours and listing connections, refreshing after
+  note/task/import changes.
+- **Why:** Search finds items and the planner ranks tasks, but
+  nothing showed how memory connects. A graph makes clusters,
+  hubs, and orphans visible — and gives mentions/tags a payoff
+  beyond filtering.
+- **Honest label:** a **derived, read-only view** — nothing is
+  stored for the graph and nothing is created/moved/executed.
+  Similarity is the same hybrid lexical + **local LSA-embedding**
+  signal as search, **not transformer embeddings**; edges only
+  reflect vocabulary the user's own corpus demonstrates.
+  Mentions are exact-title matching, not entity recognition —
+  paraphrases/pronouns do not link. Pairwise similarity is
+  O(n²), hence the reported item cap.
+- **Tests/CI:** 44 pytest tests passed locally (37 existing + 7
+  new: nodes/tagged/shared-tag edges + case-insensitive tag
+  identity + degree/determinism/read-only, similarity threshold
+  gating + breakdown arithmetic + out-of-range 422s, phrase and
+  wikilink mentions with short-title/self guards, empty and
+  isolated graph + UI markers/zero external assets,
+  most-recent limit truncation, pairwise-similarity units,
+  ubiquitous-tag hairball guard). Seeded smoke test: 17 nodes /
+  35 edges (3 shared-tag, 13 similar). CI recorded after push.
+  Screenshots not regenerated (new UI card); fold into the next
+  screenshot refresh.
+- **Next:** Transformer embeddings behind `rank()`; demo GIF;
+  live-demo hosting decision.
+
 ## 2026-12-27 — Weekly review: completed, created, carried, decisions, streaks, next week
 
 - **Commit:** recorded after push.

@@ -71,7 +71,15 @@ CI runs the same tests on GitHub Actions for every push touching
    rows (unknown stays unknown and is reported separately), never
    log or reconstruct search history for highlights, and never let
    the review create, move, decide, or execute anything.
-10. **README stays current:** if behaviour, endpoints, or run steps change,
+10. **Knowledge graph stays derived and honest:** `GET /graph`
+    derives nodes/edges from existing notes/tasks/tags only —
+    never store graph state, never let it create/move/execute
+    anything. Similarity must keep reusing search's published
+    hybrid lexical + local LSA scoring (labelled not transformer
+    embeddings), mentions stay exact-title matching (no invented
+    entity links), ubiquitous tags must not hairball shared-tag
+    edges, and item-limit truncation must be reported, not silent.
+11. **README stays current:** if behaviour, endpoints, or run steps change,
    update `README.md` in the same commit.
 
 ## Roadmap order
