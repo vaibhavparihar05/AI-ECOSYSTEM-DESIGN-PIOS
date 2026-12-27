@@ -4,6 +4,48 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Recurring tasks + reminders
+
+- **Commit:** recorded after push.
+- **What:** Tasks gained a `recurrence` field (`none` / `daily` /
+  `weekly` / `monthly`; schema column + in-place migration for
+  existing databases, API, daily-plan output, export/import — older
+  exports without the field import as `none`). Recurring tasks
+  require a due date (422 otherwise). Completing an open
+  (todo/doing) recurring task spawns exactly one next occurrence in
+  the same transaction: a fresh `todo` copying title/detail/tags/
+  recurrence, due one interval after the *previous due date* so
+  cadence does not drift, with monthly month-end clamping
+  (31 Jan → 28 Feb, 29 in a leap year; clamp is not sticky). The
+  spawned task returns as `next_occurrence` on `PATCH /tasks/{id}`;
+  re-marking a done task or completing a dropped/non-recurring one
+  spawns nothing. New `GET /reminders` (`?within_days=` default 7,
+  0–90, optional `?date=`) lists overdue + soon-due open tasks
+  most-urgent-first (earliest due, then doing before todo, then id)
+  with urgency buckets (`overdue` / `due_today` / `due_soon` /
+  `upcoming`), `days_until`, plain-language labels, and summary
+  counts. Date logic in new `app/recurrence.py`. Demo UI: recurrence
+  select on the task form, Reminders card, recurrence chips, and a
+  Mark-done button on open tasks that reports the next occurrence.
+  Demo seed's SQL task now repeats weekly.
+- **Why:** Real personal tasks repeat (practice, reviews, bills) and
+  a task list alone does not surface what is about to slip. Both
+  work offline with plain date arithmetic — no scheduler, no keys.
+- **Honest label:** there is **no background scheduler and no
+  notification is sent** — reminders are a read-only list; email/
+  push channels remain roadmap behind consent gates. Completing a
+  task very late can make the next occurrence already due/overdue;
+  it appears in reminders instead of being silently skipped.
+  Recurrence intervals are fixed (no custom RRULEs/end dates yet).
+- **Tests/CI:** 31 pytest tests passed locally (25 existing + 6 new:
+  date arithmetic incl. month-end/leap clamping, spawn-on-complete
+  with chaining and no double-spawn, spawn only from open +
+  validation 422s, reminders ordering/urgency/window bounds, empty
+  reminders + UI controls, pre-recurrence DB migration and
+  recurrence export→import round-trip). CI recorded after push.
+- **Next:** Transformer embeddings behind `rank()`; demo GIF;
+  live-demo hosting decision.
+
 ## 2026-12-27 — Export/import: JSON snapshot, dry-run preview, no-overwrite import
 
 - **Commit:** recorded after push.

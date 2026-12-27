@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 SCHEMA = """
@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     status TEXT NOT NULL DEFAULT 'todo',
     due_date TEXT,
     tags TEXT NOT NULL DEFAULT '[]',
+    recurrence TEXT NOT NULL DEFAULT 'none',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS approvals (
@@ -51,12 +52,18 @@ class Store:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
-        # Migration for databases created before task tags existed.
+        # Migrations for databases created before task tags /
+        # recurrence existed: add the columns in place, existing rows
+        # keep working (tags '[]', recurrence 'none').
         columns = {row[1] for row in
                    self._conn.execute("PRAGMA table_info(tasks)")}
         if "tags" not in columns:
             self._conn.execute(
                 "ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+        if "recurrence" not in columns:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN recurrence "
+                "TEXT NOT NULL DEFAULT 'none'")
         self._conn.commit()
 
     # -- notes ---------------------------------------------------------
@@ -92,12 +99,13 @@ class Store:
     # -- tasks ---------------------------------------------------------
     def add_task(self, title: str, detail: str, status: str,
                  due_date: str | None, tags: list[str] | None = None,
-                 created_at: str | None = None) -> dict:
+                 created_at: str | None = None,
+                 recurrence: str = "none") -> dict:
         cur = self._conn.execute(
-            "INSERT INTO tasks(title, detail, status, due_date, tags, created_at) "
-            "VALUES (?,?,?,?,?,?)",
+            "INSERT INTO tasks(title, detail, status, due_date, tags, "
+            "recurrence, created_at) VALUES (?,?,?,?,?,?,?)",
             (title, detail, status, due_date, json.dumps(tags or []),
-             created_at or _now()),
+             recurrence or "none", created_at or _now()),
         )
         self._conn.commit()
         return self.get_task(cur.lastrowid)
@@ -122,12 +130,60 @@ class Store:
             task["tags"] = json.loads(task.get("tags") or "[]")
         except (TypeError, ValueError):
             task["tags"] = []
+        task["recurrence"] = task.get("recurrence") or "none"
         return task
 
     def set_task_status(self, task_id: int, status: str) -> dict | None:
-        cur = self._conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, task_id))
-        self._conn.commit()
-        return self.get_task(task_id) if cur.rowcount else None
+        """Move a task through its pipeline.
+
+        Completing an *open* (todo/doing) recurring task spawns its
+        next occurrence — a fresh todo with the same title/detail/
+        tags/recurrence, due one interval after the previous due
+        date (month-end clamped, see app/recurrence.py) — in the
+        same transaction, returned as ``next_occurrence``. Marking
+        an already-done or dropped task done spawns nothing, so a
+        repeated PATCH can never duplicate occurrences.
+        """
+        from .recurrence import next_due_date
+
+        before = self.get_task(task_id)
+        if before is None:
+            return None
+        spawned_id = None
+        try:
+            self._conn.execute("UPDATE tasks SET status=? WHERE id=?",
+                               (status, task_id))
+            if (status == "done"
+                    and before["status"] in ("todo", "doing")
+                    and before.get("recurrence") not in (None, "none")):
+                base = None
+                if before.get("due_date"):
+                    try:
+                        base = date.fromisoformat(str(before["due_date"]))
+                    except ValueError:
+                        base = None
+                # Recurring tasks require a due date at the API layer;
+                # fall back to today for any legacy row without one.
+                nxt = next_due_date(base or date.today(),
+                                    before["recurrence"])
+                if nxt is not None:
+                    cur = self._conn.execute(
+                        "INSERT INTO tasks(title, detail, status, due_date, "
+                        "tags, recurrence, created_at) "
+                        "VALUES (?,?, 'todo', ?,?,?,?)",
+                        (before["title"], before["detail"],
+                         nxt.isoformat(), json.dumps(before["tags"]),
+                         before["recurrence"], _now()),
+                    )
+                    spawned_id = cur.lastrowid
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        task = self.get_task(task_id)
+        task["next_occurrence"] = (self.get_task(spawned_id)
+                                   if spawned_id else None)
+        return task
 
     def delete_task(self, task_id: int) -> bool:
         cur = self._conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
@@ -189,9 +245,10 @@ class Store:
             )
             self._conn.executemany(
                 "INSERT INTO tasks(title, detail, status, due_date, tags, "
-                "created_at) VALUES (?,?,?,?,?,?)",
+                "recurrence, created_at) VALUES (?,?,?,?,?,?,?)",
                 [(t["title"], t["detail"], t["status"], t["due_date"],
-                  json.dumps(t["tags"]), t["created_at"] or _now())
+                  json.dumps(t["tags"]), t.get("recurrence") or "none",
+                  t["created_at"] or _now())
                  for t in tasks],
             )
             self._conn.executemany(

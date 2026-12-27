@@ -41,24 +41,25 @@ DEMO_NOTES = [
      ["demo", "learning"]),
 ]
 
-# (title, detail, status, due in N days from seeding, tags) — relative
-# due dates keep the daily-plan demo meaningful whenever it is seeded.
+# (title, detail, status, due in N days from seeding, tags, recurrence)
+# — relative due dates keep the daily-plan/reminders demo meaningful
+# whenever it is seeded; one weekly task demos recurrence.
 DEMO_TASKS = [
     ("Demo: apply to backend roles",
      "Shortlist Pune Spring Boot roles and tailor the resume per JD.",
-     "doing", 0, ["demo", "career"]),
+     "doing", 0, ["demo", "career"], "none"),
     ("Demo: revise Spring Boot security",
      "JWT filter chain and BCrypt notes before the next interview.",
-     "todo", 1, ["demo", "interview"]),
+     "todo", 1, ["demo", "interview"], "none"),
     ("Demo: practise SQL queries",
      "Joins, group by, window functions with example tables.",
-     "todo", 3, ["demo", "learning"]),
+     "todo", 3, ["demo", "learning"], "weekly"),
     ("Demo: update portfolio README",
      "Link the PIOS slice demo and keep status labels honest.",
-     "todo", None, ["demo"]),
+     "todo", None, ["demo"], "none"),
     ("Demo: mock interview",
      "Explain the job tracker API architecture out loud in five minutes.",
-     "done", None, ["demo"]),
+     "done", None, ["demo"], "none"),
 ]
 
 
@@ -71,10 +72,11 @@ def seed(store: Store, force: bool = False) -> dict:
                 "tasks": existing_tasks}
     for title, body, tags in DEMO_NOTES:
         store.add_note(title, body, tags)
-    for title, detail, status, due_in_days, tags in DEMO_TASKS:
+    for title, detail, status, due_in_days, tags, recurrence in DEMO_TASKS:
         due_date = (None if due_in_days is None else
                     (date.today() + timedelta(days=due_in_days)).isoformat())
-        store.add_task(title, detail, status, due_date, tags)
+        store.add_task(title, detail, status, due_date, tags,
+                       recurrence=recurrence)
     return {"seeded": True, "notes": len(DEMO_NOTES),
             "tasks": len(DEMO_TASKS)}
 

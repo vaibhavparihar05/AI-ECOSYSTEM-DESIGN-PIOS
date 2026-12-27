@@ -61,9 +61,9 @@
   .ic.amber{background:linear-gradient(135deg,#d97706,#dc2626)}
   .hint{color:var(--muted);font-size:.9rem;margin:.2rem 0 .6rem}
   label{display:block;font-size:.86rem;font-weight:600;margin:.75rem 0 .3rem}
-  input,textarea{width:100%;padding:.65rem .75rem;border-radius:11px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);font:inherit;
+  input,textarea,select{width:100%;padding:.65rem .75rem;border-radius:11px;border:1.5px solid var(--border);background:var(--bg);color:var(--text);font:inherit;
     transition:border-color .15s ease,box-shadow .15s ease}
-  input:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 4px rgba(37,99,235,.18);outline:none}
+  input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 4px rgba(37,99,235,.18);outline:none}
   button{min-height:44px;margin-top:.85rem;padding:.55rem 1.05rem;border:0;border-radius:11px;cursor:pointer;font:inherit;font-weight:700;color:#fff;
     background:linear-gradient(120deg,var(--accent),var(--accent-2));box-shadow:0 6px 16px rgba(99,102,241,.35);
     transition:transform .15s ease,box-shadow .15s ease,filter .15s ease}
@@ -86,6 +86,9 @@
   .chip.done{background:#dcfce7;color:#166534}.chip.dropped{background:#fee2e2;color:#991b1b}
   .chip.note{background:#ede9fe;color:#5b21b6}.chip.task{background:#cffafe;color:#155e75}
   .chip.tag{background:var(--surface);color:var(--muted);border:1px solid var(--border);font-weight:600}
+  .chip.recurrence{background:#ede9fe;color:#5b21b6}
+  .chip.overdue{background:#fee2e2;color:#991b1b}.chip.due_today{background:#fef3c7;color:#92400e}
+  .chip.due_soon{background:#ffedd5;color:#9a3412}.chip.upcoming{background:#dbeafe;color:#1e40af}
   .bar{height:8px;border-radius:999px;background:var(--border);margin-top:.5rem;overflow:hidden}
   .bar>div{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent-3),var(--accent),var(--accent-2));transition:width .4s ease}
   .empty{text-align:center;color:var(--muted);padding:1.1rem .8rem;border-style:dashed;background:transparent}
@@ -151,6 +154,14 @@
         <input id="task-due" type="date">
         <label for="task-tags">Tags (comma separated)</label>
         <input id="task-tags" placeholder="career, urgent">
+        <label for="task-recurrence">Repeats</label>
+        <select id="task-recurrence">
+          <option value="none">Does not repeat</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+          <option value="monthly">Monthly</option>
+        </select>
+        <p class="hint">Recurring tasks need a due date. Marking one done creates the next occurrence — nothing is sent or run automatically.</p>
         <button type="submit">Save task</button>
       </form>
     </section>
@@ -183,6 +194,14 @@
       <ul id="today-warnings" aria-live="polite"></ul>
       <ul id="today-list" aria-live="polite"></ul>
       <p class="meta" id="today-approvals"></p>
+    </section>
+
+    <section class="card wide">
+      <div class="row"><h2><span class="ic amber" aria-hidden="true">◔</span>Reminders</h2>
+      <button type="button" class="secondary" id="refresh-reminders">Refresh</button></div>
+      <p class="hint">Overdue and soon-due open tasks (next 7 days), most urgent first. This list only — no notification is sent.</p>
+      <ul id="reminders-list" aria-live="polite"></ul>
+      <p class="meta" id="reminders-summary"></p>
     </section>
 
     <section class="card wide">
@@ -269,12 +288,16 @@ document.getElementById("task-form").addEventListener("submit", async (e)=>{
   e.preventDefault();
   const due = document.getElementById("task-due").value;
   const tags = document.getElementById("task-tags").value.split(",").map(s=>s.trim()).filter(Boolean);
+  const recurrence = document.getElementById("task-recurrence").value;
+  if(recurrence!=="none" && !due){
+    setStatus("Recurring tasks need a due date to advance from."); return;
+  }
   try{
     await api("/tasks",{method:"POST",body:JSON.stringify({
       title:document.getElementById("task-title").value,
       detail:document.getElementById("task-detail").value,
-      due_date:due||null,tags})});
-    e.target.reset(); setStatus("Task saved."); loadMemory(); loadToday();
+      due_date:due||null,tags,recurrence})});
+    e.target.reset(); setStatus("Task saved."); loadMemory(); loadToday(); loadReminders();
   }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("search-form").addEventListener("submit", async (e)=>{
@@ -367,6 +390,29 @@ async function loadToday(){
   }catch(err){ setStatus(String(err)); }
 }
 document.getElementById("refresh-today").addEventListener("click", loadToday);
+async function loadReminders(){
+  const list = document.getElementById("reminders-list");
+  try{
+    const data = await api("/reminders?within_days=7");
+    list.replaceChildren();
+    if(!data.reminders.length) list.appendChild(emptyState("Nothing overdue or due in the next 7 days."));
+    data.reminders.forEach(t=>{
+      const li = card(t.title, t.when+" · due "+t.due_date);
+      li.querySelector(".title").appendChild(document.createTextNode(" "));
+      li.querySelector(".title").appendChild(chip(t.urgency.replace("_"," "), t.urgency));
+      if(t.recurrence && t.recurrence!=="none"){
+        li.querySelector(".title").appendChild(document.createTextNode(" "));
+        li.querySelector(".title").appendChild(chip("↻ "+t.recurrence, "recurrence"));
+      }
+      list.appendChild(li);
+    });
+    const s = data.summary;
+    document.getElementById("reminders-summary").textContent =
+      s.total+" reminder(s): "+s.overdue+" overdue · "+s.due_today+" due today · "+
+      s.due_soon+" due soon · "+s.upcoming+" upcoming";
+  }catch(err){ setStatus(String(err)); }
+}
+document.getElementById("refresh-reminders").addEventListener("click", loadReminders);
 async function loadMemory(){
   const notesEl = document.getElementById("notes-list");
   const tasksEl = document.getElementById("tasks-list");
@@ -391,6 +437,26 @@ async function loadMemory(){
       const li = card(t.title, t.due_date ? "due "+t.due_date : null);
       li.querySelector(".title").appendChild(document.createTextNode(" "));
       li.querySelector(".title").appendChild(chip(t.status,t.status));
+      if(t.recurrence && t.recurrence!=="none"){
+        li.querySelector(".title").appendChild(document.createTextNode(" "));
+        li.querySelector(".title").appendChild(chip("↻ "+t.recurrence, "recurrence"));
+      }
+      if(t.status==="todo" || t.status==="doing"){
+        const actions = el("div","actions");
+        const btn = el("button","secondary","Mark done"); btn.type="button";
+        btn.addEventListener("click", async ()=>{
+          try{
+            const updated = await api("/tasks/"+t.id,{method:"PATCH",
+              body:JSON.stringify({status:"done"})});
+            setStatus(updated.next_occurrence
+              ? "Done. Next occurrence created, due "+updated.next_occurrence.due_date+"."
+              : "Task marked done.");
+            loadMemory(); loadToday(); loadReminders();
+          }catch(err){ setStatus(String(err)); }
+        });
+        actions.appendChild(btn);
+        li.appendChild(actions);
+      }
       tasksEl.appendChild(li);
     });
   }catch(err){ setStatus(String(err)); }
@@ -417,7 +483,7 @@ async function runImport(dryRun){
       {method:"POST",body:JSON.stringify(payload)});
     out.textContent = importSummary(r);
     setStatus(r.dry_run ? "Import preview ready — nothing written yet." : "Import applied.");
-    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); }
+    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); loadReminders(); }
   }catch(err){ out.textContent = String(err); setStatus(String(err)); }
 }
 document.getElementById("export-btn").addEventListener("click", async ()=>{
@@ -438,6 +504,7 @@ document.getElementById("import-apply").addEventListener("click", ()=>runImport(
 loadMemory();
 loadApprovals();
 loadToday();
+loadReminders();
 </script>
 </body>
 </html>

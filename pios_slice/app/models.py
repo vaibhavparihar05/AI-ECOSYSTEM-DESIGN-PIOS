@@ -5,7 +5,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class TaskStatus(str, Enum):
@@ -13,6 +13,23 @@ class TaskStatus(str, Enum):
     doing = "doing"
     done = "done"
     dropped = "dropped"
+
+
+class Recurrence(str, Enum):
+    """How a task repeats. Completing an open recurring task spawns
+    the next occurrence one interval after its due date (see
+    app/recurrence.py); "none" is an ordinary one-off task."""
+
+    none = "none"
+    daily = "daily"
+    weekly = "weekly"
+    monthly = "monthly"
+
+
+def _require_due_for_recurrence(recurrence, due_date):
+    if recurrence is not Recurrence.none and due_date is None:
+        raise ValueError(
+            "recurring tasks need a due_date to advance from")
 
 
 def _clean_title(value: str) -> str:
@@ -56,9 +73,15 @@ class TaskCreate(BaseModel):
     due_date: Optional[date] = Field(default=None, description="ISO date, e.g. 2026-12-29")
     # Tags feed the planner's published tag weights (see app/planner.py).
     tags: list[str] = Field(default_factory=list, max_length=20)
+    recurrence: Recurrence = Recurrence.none
 
     _title = field_validator("title")(_clean_title)
     _tags = field_validator("tags")(_clean_tags)
+
+    @model_validator(mode="after")
+    def _recurrence_needs_due_date(self):
+        _require_due_for_recurrence(self.recurrence, self.due_date)
+        return self
 
 
 class TaskUpdate(BaseModel):
@@ -72,7 +95,17 @@ class TaskOut(BaseModel):
     status: TaskStatus
     due_date: Optional[str]
     tags: list[str] = Field(default_factory=list)
+    recurrence: Recurrence = Recurrence.none
     created_at: str
+
+
+class TaskUpdateOut(TaskOut):
+    """PATCH /tasks/{id} result. When completing an open recurring
+    task spawns its next occurrence, it is returned here (otherwise
+    null — including re-marking an already-done task done, which
+    never spawns twice)."""
+
+    next_occurrence: Optional[TaskOut] = None
 
 
 class SearchHit(BaseModel):
@@ -131,6 +164,7 @@ class RankedTask(BaseModel):
     status: TaskStatus
     due_date: Optional[str]
     tags: list[str]
+    recurrence: Recurrence = Recurrence.none
     priority_score: int
     bucket: str  # overdue | due_today | upcoming | no_date
     score_breakdown: ScoreBreakdown
@@ -165,6 +199,38 @@ class DailyPlanResponse(BaseModel):
     warnings: list[PlanWarning]
     summary: DailyPlanSummary
     approvals: ApprovalSummary
+    note: str
+
+
+# -- reminders -----------------------------------------------------------
+
+
+class ReminderItem(BaseModel):
+    id: int
+    title: str
+    detail: str
+    status: TaskStatus
+    due_date: str
+    tags: list[str]
+    recurrence: Recurrence = Recurrence.none
+    days_until: int  # negative when overdue
+    urgency: str  # overdue | due_today | due_soon | upcoming
+    when: str  # plain-language label, e.g. "overdue by 2 days"
+
+
+class ReminderSummary(BaseModel):
+    total: int
+    overdue: int
+    due_today: int
+    due_soon: int
+    upcoming: int
+
+
+class RemindersResponse(BaseModel):
+    date: str
+    within_days: int
+    reminders: list[ReminderItem]
+    summary: ReminderSummary
     note: str
 
 
@@ -204,6 +270,7 @@ class ExportTask(BaseModel):
     status: TaskStatus
     due_date: Optional[str]
     tags: list[str]
+    recurrence: Recurrence = Recurrence.none
     created_at: str
 
 
@@ -243,11 +310,18 @@ class ImportTask(BaseModel):
     status: TaskStatus = TaskStatus.todo
     due_date: Optional[date] = None
     tags: list[str] = Field(default_factory=list, max_length=20)
+    # Older exports have no recurrence field; they import as "none".
+    recurrence: Recurrence = Recurrence.none
     created_at: Optional[str] = None
 
     _title = field_validator("title")(_clean_title)
     _tags = field_validator("tags")(_clean_tags)
     _created = field_validator("created_at")(_clean_created_at)
+
+    @model_validator(mode="after")
+    def _recurrence_needs_due_date(self):
+        _require_due_for_recurrence(self.recurrence, self.due_date)
+        return self
 
 
 class ImportApproval(BaseModel):

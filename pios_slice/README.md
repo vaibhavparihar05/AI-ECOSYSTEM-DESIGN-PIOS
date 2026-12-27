@@ -41,7 +41,8 @@ documents every update in
 ## What it does
 
 - **Memory:** create/list/delete notes and tasks (both with tags;
-  tasks run `todo → doing → done / dropped`, optional due date).
+  tasks run `todo → doing → done / dropped`, optional due date,
+  optional recurrence — see below).
 - **Search:** `GET /search?q=...` ranks notes + tasks with pure-Python
   **hybrid lexical search plus local LSA embeddings**. The lexical part
   is word TF-IDF/cosine (65%) plus character 3-5-gram TF-IDF/cosine
@@ -74,6 +75,23 @@ documents every update in
   approval queue (pending/approved/rejected, oldest pending). It is
   read-only: nothing is created, moved, or executed. Optional
   `?date=YYYY-MM-DD`, `?capacity=`, `?limit=` parameters.
+- **Recurring tasks + reminders:** a task may repeat `daily` /
+  `weekly` / `monthly` (recurrence requires a due date). Marking an
+  open recurring task `done` creates exactly one next occurrence — a
+  fresh `todo` with the same title/detail/tags, due one interval
+  after the *previous due date* so the cadence does not drift;
+  monthly advancement clamps to month-end (31 Jan → 28 Feb, 29 in a
+  leap year). The spawned task is returned as `next_occurrence` on
+  the `PATCH /tasks/{id}` response; re-marking a done task, or
+  completing a dropped one, spawns nothing. `GET /reminders`
+  (`?within_days=7` default, 0–90; optional `?date=`) lists overdue
+  and soon-due open tasks most-urgent-first with urgency buckets
+  (`overdue` / `due_today` / `due_soon` / `upcoming`), `days_until`,
+  and plain-language labels. Honest limits: there is no background
+  scheduler and **no notification is sent** — reminders are a list
+  you (or the UI) check; email/push is roadmap behind consent gates.
+  Completing a task very late can make the next occurrence already
+  due/overdue; it surfaces in reminders rather than being skipped.
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
@@ -95,7 +113,8 @@ documents every update in
   preview → import).
 - **Demo UI:** `GET /` serves a single-page vanilla-JS interface
   (add note/task, your-memory list, search with scores, plan,
-  approve/reject, export download + import preview/apply) with no
+  approve/reject, reminders, mark-done with next-occurrence feedback,
+  export download + import preview/apply) with no
   external assets — everything stays local.
 
 ## Why this exists / what it proves
@@ -134,6 +153,7 @@ flowchart LR
 
 Layering: `app/main.py` (routes) → `app/store.py` (SQLite),
 `app/search.py` (ranking), `app/planner.py` (proposals),
+`app/recurrence.py` (recurring-task date arithmetic + reminders),
 `app/portability.py` (export/import),
 `app/models.py` (schemas).
 
@@ -173,9 +193,12 @@ Then open <http://localhost:8000/> and:
 
 1. **Search** `spring boot` — seeded notes/tasks come back ranked
    with scores.
-2. **Check Today's plan** — seeded tasks ranked with priority scores
-   and reasons; then **plan** the goal `Apply for backend job roles` — proposals
-   appear under Pending approvals, matched against the seeded memory.
+2. **Check Today's plan and Reminders** — seeded tasks ranked with
+   priority scores and reasons, overdue/soon-due listed by urgency
+   (one seeded task repeats weekly; mark it done in Your memory to
+   see the next occurrence appear). Then **plan** the goal
+   `Apply for backend job roles` — proposals appear under Pending
+   approvals, matched against the seeded memory.
 3. **Approve or reject** a proposal. Only your decision is recorded;
    nothing is executed (execution is roadmap).
 4. Add your own note/task and search again to see memory update.
@@ -198,7 +221,8 @@ a seeded local run, regenerated as the UI changes.
 | POST / GET | `/notes` | Create / list notes |
 | DELETE | `/notes/{id}` | Delete a note (privacy control) |
 | POST / GET | `/tasks` | Create / list tasks (`?status=` filter) |
-| PATCH | `/tasks/{id}` | Move task through its status pipeline |
+| PATCH | `/tasks/{id}` | Move task through its status pipeline; completing an open recurring task spawns `next_occurrence` |
+| GET | `/reminders?within_days=&date=` | Overdue + soon-due open tasks by urgency (read-only, no notification sent) |
 | DELETE | `/tasks/{id}` | Delete a task |
 | GET | `/search?q=&limit=` | Ranked search over notes + tasks |
 | POST | `/plan` | Propose next actions for a goal (all pending) |
@@ -214,6 +238,9 @@ curl -X POST localhost:8000/notes -H 'content-type: application/json' \
   -d '{"title":"Job hunt","body":"Backend roles in Pune, Spring Boot focus","tags":["career"]}'
 curl -X POST localhost:8000/tasks -H 'content-type: application/json' \
   -d '{"title":"Apply to backend roles","due_date":"2026-12-29"}'
+curl -X POST localhost:8000/tasks -H 'content-type: application/json' \
+  -d '{"title":"Practise SQL","due_date":"2026-12-30","recurrence":"weekly"}'
+curl 'localhost:8000/reminders?within_days=7'
 curl 'localhost:8000/search?q=spring+boot+roles'
 curl 'localhost:8000/plan/today'
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
@@ -231,7 +258,13 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-Covers note/task CRUD and delete, status pipeline + filtering, search
+Covers note/task CRUD and delete, status pipeline + filtering,
+recurrence date arithmetic (daily/weekly/monthly, month-end and
+leap-year clamping), spawn-on-complete (chaining, no double-spawn,
+dropped/non-recurring spawn nothing, recurrence-without-due-date
+422), reminders ordering/urgency/window bounds, pre-recurrence
+database migration, recurrence surviving export→import (and older
+exports without the field importing as `none`), search
 ranking (hybrid lexical, LSA synonym matching from co-occurrence,
 score-breakdown arithmetic, small-corpus fallback), daily-plan scoring
 order/breakdown/reasons, overload + WIP warnings, empty plan and

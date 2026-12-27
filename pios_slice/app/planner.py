@@ -191,6 +191,7 @@ def daily_plan(tasks: list[dict], approvals: list[dict],
             "detail": task.get("detail", ""), "status": task["status"],
             "due_date": task.get("due_date"),
             "tags": list(task.get("tags") or []),
+            "recurrence": task.get("recurrence") or "none",
             **scored,
         })
     ranked.sort(key=lambda t: (-t["priority_score"],

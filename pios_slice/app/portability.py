@@ -91,7 +91,9 @@ def plan_import(store: Store, payload: ImportPayload) -> dict:
         seen_tasks.add(key)
         tasks.append({"title": item.title, "detail": item.detail,
                       "status": item.status.value, "due_date": due,
-                      "tags": item.tags, "created_at": item.created_at})
+                      "tags": item.tags,
+                      "recurrence": item.recurrence.value,
+                      "created_at": item.created_at})
 
     seen_approvals = {_approval_key(a["goal"], a["action"], a["created_at"])
                       for a in store.list_approvals()}

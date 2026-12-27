@@ -3,7 +3,9 @@
 Status: in progress. Local-first demo slice of the PIOS vision:
 notes/tasks memory, hybrid lexical + local LSA-embedding search,
 rule-based planner whose proposals
-wait for human approval, JSON export/import for backup/portability. No external calls, no connectors, no execution.
+wait for human approval, recurring tasks + reminders, JSON
+export/import for backup/portability. No external calls, no
+connectors, no execution, no notifications sent.
 """
 from __future__ import annotations
 
@@ -13,11 +15,12 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import planner, portability
+from . import planner, portability, recurrence
 from .models import (
     ApprovalOut, DailyPlanResponse, ExportPayload, ImportPayload,
     ImportResult, NoteCreate, NoteOut, PlanRequest, PlanResponse,
-    SearchHit, TaskCreate, TaskOut, TaskStatus, TaskUpdate,
+    RemindersResponse, SearchHit, TaskCreate, TaskOut, TaskStatus,
+    TaskUpdate, TaskUpdateOut,
 )
 from .search import rank
 from .store import Store
@@ -73,18 +76,35 @@ def create_app(store: Store | None = None) -> FastAPI:
         return db().add_task(payload.title, payload.detail,
                              payload.status.value,
                              payload.due_date.isoformat() if payload.due_date else None,
-                             payload.tags)
+                             payload.tags,
+                             recurrence=payload.recurrence.value)
 
     @app.get("/tasks", response_model=list[TaskOut])
     def list_tasks(status: TaskStatus | None = None) -> list[dict]:
         return db().list_tasks(status.value if status else None)
 
-    @app.patch("/tasks/{task_id}", response_model=TaskOut)
+    @app.patch("/tasks/{task_id}", response_model=TaskUpdateOut)
     def update_task(task_id: int, payload: TaskUpdate) -> dict:
+        """Move a task's status. Completing an open recurring task
+        spawns its next occurrence, returned as next_occurrence."""
         task = db().set_task_status(task_id, payload.status.value)
         if task is None:
             raise HTTPException(404, "task not found")
         return task
+
+    @app.get("/reminders", response_model=RemindersResponse)
+    def list_reminders(
+        within_days: int = Query(
+            default=recurrence.DEFAULT_WITHIN_DAYS,
+            ge=0, le=recurrence.MAX_WITHIN_DAYS),
+        reminder_date: date | None = Query(default=None, alias="date"),
+    ) -> dict:
+        """Overdue + soon-due open tasks, most urgent first.
+
+        Read-only: lists only, sends no notification."""
+        return recurrence.reminders(db().list_tasks(),
+                                    today=reminder_date,
+                                    within_days=within_days)
 
     @app.delete("/tasks/{task_id}", status_code=204)
     def delete_task(task_id: int) -> None:

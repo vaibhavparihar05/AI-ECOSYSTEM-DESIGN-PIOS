@@ -53,12 +53,18 @@ CI runs the same tests on GitHub Actions for every push touching
    in `app/planner.py` so ranking remains auditable.
 6. **Conventional commits:** `feat(pios): …`, `fix(pios): …`,
    `docs(pios): …`, `ci: …`. Merge only when checks pass.
-7. **Portability stays conservative:** export is a plain local JSON
+7. **Recurrence stays human-driven:** completing an open recurring
+   task spawns exactly one next occurrence (one interval after the
+   previous due date, month-end clamped); no background scheduler,
+   no notification sending, and `/reminders` stays a read-only list
+   until a consent-gated notification channel exists. Re-completing
+   a done/dropped task must never spawn duplicates.
+8. **Portability stays conservative:** export is a plain local JSON
    snapshot (schema-versioned); import must keep validating before
    writing, never overwrite existing rows, skip/report duplicates,
    import pending approvals only (as pending), and keep `dry_run`
    preview writing nothing.
-8. **README stays current:** if behaviour, endpoints, or run steps change,
+9. **README stays current:** if behaviour, endpoints, or run steps change,
    update `README.md` in the same commit.
 
 ## Roadmap order

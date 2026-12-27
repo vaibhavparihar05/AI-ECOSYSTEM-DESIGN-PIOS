@@ -527,3 +527,202 @@ def test_ui_has_export_import_controls(client):
     assert "Export / import your data" in r.text
     assert "Download export" in r.text
     assert "Preview import" in r.text
+
+
+def test_next_due_date_arithmetic_and_month_end_clamp():
+    from datetime import date
+
+    from app.recurrence import next_due_date
+
+    assert next_due_date(date(2026, 12, 27), "daily") == date(2026, 12, 28)
+    assert next_due_date(date(2026, 12, 31), "daily") == date(2027, 1, 1)
+    assert next_due_date(date(2026, 12, 27), "weekly") == date(2027, 1, 3)
+    assert next_due_date(date(2026, 12, 15), "monthly") == date(2027, 1, 15)
+    # Month-end clamp: shorter target months, incl. leap February.
+    assert next_due_date(date(2026, 1, 31), "monthly") == date(2026, 2, 28)
+    assert next_due_date(date(2028, 1, 31), "monthly") == date(2028, 2, 29)
+    assert next_due_date(date(2026, 10, 31), "monthly") == date(2026, 11, 30)
+    assert next_due_date(date(2026, 12, 31), "monthly") == date(2027, 1, 31)
+    # Clamp is not sticky (stored due date is the only state).
+    assert next_due_date(date(2026, 2, 28), "monthly") == date(2026, 3, 28)
+    assert next_due_date(date(2026, 12, 27), "none") is None
+
+
+def test_completing_recurring_task_spawns_next_occurrence(client):
+    task = client.post("/tasks", json={
+        "title": "Practise SQL", "detail": "joins and windows",
+        "due_date": "2026-01-31", "tags": ["learning"],
+        "recurrence": "monthly"}).json()
+    assert task["recurrence"] == "monthly"
+
+    done = client.patch(f"/tasks/{task['id']}", json={"status": "done"}).json()
+    assert done["status"] == "done"
+    nxt = done["next_occurrence"]
+    assert nxt is not None and nxt["id"] != task["id"]
+    # Advanced from the previous due date, month-end clamped.
+    assert nxt["due_date"] == "2026-02-28"
+    assert nxt["status"] == "todo"
+    assert nxt["title"] == "Practise SQL"
+    assert nxt["detail"] == "joins and windows"
+    assert nxt["tags"] == ["learning"]
+    assert nxt["recurrence"] == "monthly"
+
+    # Re-marking the completed task done never spawns a duplicate.
+    again = client.patch(f"/tasks/{task['id']}", json={"status": "done"}).json()
+    assert again["next_occurrence"] is None
+    assert len(client.get("/tasks").json()) == 2
+
+    # Completing the spawned occurrence chains the cadence onward.
+    chained = client.patch(f"/tasks/{nxt['id']}",
+                           json={"status": "done"}).json()
+    assert chained["next_occurrence"]["due_date"] == "2026-03-28"
+    assert len(client.get("/tasks").json()) == 3
+
+
+def test_recurrence_spawn_only_from_open_and_validation(client):
+    # Daily from doing, weekly from todo.
+    daily = client.post("/tasks", json={"title": "DSA problem",
+                                        "status": "doing",
+                                        "due_date": "2026-12-27",
+                                        "recurrence": "daily"}).json()
+    done = client.patch(f"/tasks/{daily['id']}", json={"status": "done"}).json()
+    assert done["next_occurrence"]["due_date"] == "2026-12-28"
+
+    # Non-recurring completion spawns nothing (field present, null).
+    plain = client.post("/tasks", json={"title": "One-off",
+                                        "due_date": "2026-12-27"}).json()
+    assert plain["recurrence"] == "none"
+    done = client.patch(f"/tasks/{plain['id']}", json={"status": "done"}).json()
+    assert done["next_occurrence"] is None
+
+    # Dropped recurring tasks do not spawn when later marked done.
+    dropped = client.post("/tasks", json={"title": "Gym",
+                                          "due_date": "2026-12-27",
+                                          "recurrence": "weekly"}).json()
+    client.patch(f"/tasks/{dropped['id']}", json={"status": "dropped"})
+    done = client.patch(f"/tasks/{dropped['id']}",
+                        json={"status": "done"}).json()
+    assert done["next_occurrence"] is None
+
+    # Recurrence without a due date, and unknown recurrence: 422.
+    assert client.post("/tasks", json={
+        "title": "No date", "recurrence": "weekly"}).status_code == 422
+    assert client.post("/tasks", json={
+        "title": "Bad", "due_date": "2026-12-27",
+        "recurrence": "yearly"}).status_code == 422
+
+
+def test_reminders_ordering_urgency_and_window(client):
+    client.post("/tasks", json={"title": "Far future",
+                                "due_date": "2027-01-20"})
+    client.post("/tasks", json={"title": "In five days",
+                                "due_date": "2027-01-01"})
+    client.post("/tasks", json={"title": "Tomorrow todo",
+                                "due_date": "2026-12-28"})
+    client.post("/tasks", json={"title": "Tomorrow doing", "status": "doing",
+                                "due_date": "2026-12-28",
+                                "recurrence": "weekly"})
+    client.post("/tasks", json={"title": "Due today",
+                                "due_date": "2026-12-27"})
+    client.post("/tasks", json={"title": "Overdue recent",
+                                "due_date": "2026-12-25"})
+    client.post("/tasks", json={"title": "Overdue ancient",
+                                "due_date": "2026-11-01"})
+    client.post("/tasks", json={"title": "No date"})
+    client.post("/tasks", json={"title": "Done overdue", "status": "done",
+                                "due_date": "2026-12-20"})
+    client.post("/tasks", json={"title": "Dropped overdue",
+                                "status": "dropped",
+                                "due_date": "2026-12-20"})
+
+    data = client.get("/reminders",
+                      params={"date": "2026-12-27", "within_days": 7}).json()
+    titles = [r["title"] for r in data["reminders"]]
+    # Most urgent first; same date: doing before todo; closed/undated
+    # and beyond-window tasks excluded, ancient overdue still shown.
+    assert titles == ["Overdue ancient", "Overdue recent", "Due today",
+                      "Tomorrow doing", "Tomorrow todo", "In five days"]
+    by_title = {r["title"]: r for r in data["reminders"]}
+    assert by_title["Overdue ancient"]["urgency"] == "overdue"
+    assert by_title["Overdue ancient"]["days_until"] == -56
+    assert by_title["Overdue recent"]["when"] == "overdue by 2 days"
+    assert by_title["Due today"]["urgency"] == "due_today"
+    assert by_title["Tomorrow doing"]["urgency"] == "due_soon"
+    assert by_title["Tomorrow doing"]["when"] == "due tomorrow"
+    assert by_title["Tomorrow doing"]["recurrence"] == "weekly"
+    assert by_title["In five days"]["urgency"] == "upcoming"
+    assert data["summary"] == {"total": 6, "overdue": 2, "due_today": 1,
+                                "due_soon": 2, "upcoming": 1}
+    assert "No notification was sent" in data["note"]
+
+    # Narrower window trims upcoming, never overdue/due-today.
+    data = client.get("/reminders",
+                      params={"date": "2026-12-27", "within_days": 0}).json()
+    assert [r["title"] for r in data["reminders"]] == [
+        "Overdue ancient", "Overdue recent", "Due today"]
+    # Window bounds validated; empty store is a clean empty list.
+    assert client.get("/reminders",
+                      params={"within_days": 91}).status_code == 422
+    assert client.get("/reminders",
+                      params={"within_days": -1}).status_code == 422
+
+
+def test_reminders_empty_and_ui_controls(client):
+    data = client.get("/reminders", params={"date": "2026-12-27"}).json()
+    assert data["reminders"] == []
+    assert data["summary"]["total"] == 0
+    assert data["within_days"] == 7  # documented default
+    html = client.get("/").text
+    for marker in ("Reminders", "task-recurrence", "Does not repeat",
+                   "Mark done", "no notification is sent"):
+        assert marker in html
+
+
+def test_recurrence_migration_and_export_import(tmp_path):
+    import sqlite3
+
+    # Pre-recurrence (and pre-tags) database migrates in place.
+    db_path = str(tmp_path / "legacy.db")
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', "
+        "status TEXT NOT NULL DEFAULT 'todo', due_date TEXT, "
+        "created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO tasks(title, due_date, created_at) VALUES (?,?,?)",
+        ("Legacy task", "2026-12-29", "2026-12-01T10:00:00+00:00"))
+    conn.commit()
+    conn.close()
+
+    store = Store(db_path)
+    legacy = store.list_tasks()[0]
+    assert legacy["tags"] == [] and legacy["recurrence"] == "none"
+    weekly = store.add_task("Weekly review", "", "todo", "2026-12-27",
+                            ["career"], recurrence="weekly")
+    assert weekly["recurrence"] == "weekly"
+
+    # Recurrence survives export -> import into a fresh store, and an
+    # older export without the field imports as "none".
+    app = create_app(store)
+    with TestClient(app) as c:
+        exported = c.get("/export").json()
+    by_title = {t["title"]: t for t in exported["tasks"]}
+    assert by_title["Weekly review"]["recurrence"] == "weekly"
+    assert by_title["Legacy task"]["recurrence"] == "none"
+
+    fresh_app = create_app(Store(str(tmp_path / "fresh.db")))
+    with TestClient(fresh_app) as fresh:
+        assert fresh.post("/import", json=exported).status_code == 200
+        imported = {t["title"]: t for t in fresh.get("/tasks").json()}
+        assert imported["Weekly review"]["recurrence"] == "weekly"
+        old_style = {"schema_version": 1, "tasks": [
+            {"title": "Old export task", "due_date": "2026-12-30",
+             "created_at": "2026-12-02T10:00:00+00:00"}]}
+        assert fresh.post("/import", json=old_style).status_code == 200
+        imported = {t["title"]: t for t in fresh.get("/tasks").json()}
+        assert imported["Old export task"]["recurrence"] == "none"
+        # Recurring import without a due date is rejected whole.
+        bad = {"schema_version": 1, "tasks": [
+            {"title": "Broken", "recurrence": "daily"}]}
+        assert fresh.post("/import", json=bad).status_code == 422
