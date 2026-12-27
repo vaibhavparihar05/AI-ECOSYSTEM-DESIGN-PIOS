@@ -592,3 +592,65 @@ class GraphResponse(BaseModel):
     edges: list[GraphEdge]
     summary: GraphSummary
     note: str
+
+
+# -- focus sessions ------------------------------------------------------
+# Pomodoro-style focus records (see app/focus.py). The server only
+# records the user's start/complete/abandon actions — no background
+# timer, no auto-completion, no notification. Counted minutes are
+# actual elapsed time capped at the planned minutes.
+
+
+class FocusStart(BaseModel):
+    task_id: Optional[int] = Field(default=None, gt=0)
+    label: Optional[str] = Field(default=None, max_length=200)
+    minutes: int = Field(default=25, ge=1, le=180)
+
+    @field_validator("label")
+    @classmethod
+    def _clean_label(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+
+class FocusSessionOut(BaseModel):
+    id: int
+    task_id: Optional[int]
+    label: str
+    planned_minutes: int
+    status: str  # running | completed | abandoned
+    started_at: str
+    ended_at: Optional[str] = None
+    # Real elapsed seconds (so-far while running); counted minutes
+    # are final only once ended (null while running), capped at
+    # planned. remaining_seconds/overdue describe a running timer
+    # as of the response; overdue never auto-ends the session.
+    elapsed_seconds: Optional[int] = None
+    counted_minutes: Optional[float] = None
+    remaining_seconds: Optional[int] = None
+    overdue: bool = False
+
+
+class FocusPeriodStats(BaseModel):
+    sessions_started: int
+    completed: int
+    abandoned: int
+    running: int
+    ended: int
+    # completed / ended; null when nothing has ended in the period.
+    completion_rate: Optional[float]
+    focus_minutes: float  # counted minutes from completed sessions
+    partial_minutes: float  # counted minutes from abandoned sessions
+    total_recorded_minutes: float
+    planned_minutes_started: int
+
+
+class FocusStatsResponse(BaseModel):
+    date: str
+    week_start: str  # Monday
+    week_end: str  # Sunday
+    today: FocusPeriodStats
+    week: FocusPeriodStats
+    running: Optional[FocusSessionOut]
+    note: str

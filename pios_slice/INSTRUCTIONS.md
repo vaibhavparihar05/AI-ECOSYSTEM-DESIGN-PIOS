@@ -79,7 +79,16 @@ CI runs the same tests on GitHub Actions for every push touching
     embeddings), mentions stay exact-title matching (no invented
     entity links), ubiquitous tags must not hairball shared-tag
     edges, and item-limit truncation must be reported, not silent.
-11. **README stays current:** if behaviour, endpoints, or run steps change,
+11. **Focus sessions stay user-driven and honestly counted:**
+    `POST /focus/start|complete|abandon` only record the user's
+    actions — no background timer/scheduler/notification, never
+    auto-complete an overdue session, one running session at a
+    time, already-ended sessions cannot be re-ended. Counted
+    minutes stay actual elapsed capped at planned, abandoned
+    partial minutes stay reported separately, completion rate
+    stays `null` when nothing has ended, and focus actions must
+    not change the linked task's status.
+12. **README stays current:** if behaviour, endpoints, or run steps change,
    update `README.md` in the same commit.
 
 ## Roadmap order

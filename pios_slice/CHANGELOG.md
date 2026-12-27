@@ -4,6 +4,61 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Focus sessions: Pomodoro-style timer records and stats
+
+- **Commit:** recorded after push.
+- **What:** New `focus_sessions` table (created in place on older
+  databases; task reference is a plain id plus a label snapshot, so
+  deleting a task does not erase focus history) and endpoints in
+  new `app/focus.py` + routes: `POST /focus/start` (`task_id`
+  optional, must be an open task — done/dropped is 422, missing is
+  404; `label` optional, defaults to the task title or "Focus
+  session"; `minutes` default 25, 1–180), `GET /focus/current`
+  (running session with elapsed/remaining/overdue as of now, or
+  `null`), `POST /focus/{id}/complete`,
+  `POST /focus/{id}/abandon`, and `GET /focus/stats` (`?date=`
+  optional) reporting today and the Monday–Sunday week: sessions
+  started/completed/abandoned/running, completion rate
+  (completed ÷ ended, `null` when nothing has ended), focus
+  minutes, partial minutes, total recorded, planned minutes.
+  One session at a time (second start = 409) and ending an
+  already-ended session = 409, so history cannot be rewritten.
+  Demo UI gained a Focus session card: open-task selector, label,
+  minutes, browser countdown with progress bar derived from the
+  server-recorded start time (survives reload via
+  `/focus/current`), complete/abandon buttons, and a today/week
+  stats line.
+- **Why:** The planner and daily plan decide *what* to do next;
+  nothing helped actually sit down and do it, or showed whether
+  planned focus time is happening. A timer tied to real tasks,
+  with honest stats, closes that loop.
+- **Honest label:** the server only records the user's
+  start/complete/abandon actions — **no background timer,
+  scheduler, or notification**, and a session whose planned time
+  has passed is reported `overdue`, never auto-completed; the
+  countdown is client-side only. Counted minutes are actual
+  elapsed time **capped at planned** (early finish counts only
+  time spent; a forgotten timer counts no more than planned),
+  abandoned partial minutes are reported separately, sessions
+  bucket by start date (UTC), and starting/completing a session
+  does not change the linked task's status. Focus sessions are
+  not yet in export/import — roadmap, stated in README.
+- **Tests/CI:** 50 pytest tests passed locally (44 existing + 6
+  new: lifecycle with task-label snapshot and near-zero counted
+  minutes on immediate completion, abandon partial + double-end
+  409s + 404s, one-running 409 + minutes/task validation + blank
+  label fallback, today/week stats from seeded timestamps
+  including the planned cap, early-finish counting, previous-week
+  exclusion and running excluded from the rate denominator, empty
+  stats with null completion rate + UI markers, pre-focus database
+  gaining the table with rows intact). JS syntax checked with
+  `node --check`; zero external assets preserved. CI recorded
+  after push. Screenshots not regenerated (new UI card); fold into
+  the next screenshot refresh.
+- **Next:** Focus sessions in export/import; transformer
+  embeddings behind `rank()`; demo GIF; live-demo hosting
+  decision.
+
 ## 2026-12-27 — Knowledge graph over notes, tasks, and tags
 
 - **Commit:** recorded after push.

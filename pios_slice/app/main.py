@@ -4,9 +4,10 @@ Status: in progress. Local-first demo slice of the PIOS vision:
 notes/tasks memory, hybrid lexical + local LSA-embedding search,
 rule-based planner whose proposals
 wait for human approval, recurring tasks + reminders, weekly
-review, knowledge graph over notes/tasks/tags, JSON
-export/import for backup/portability. No external calls, no
-connectors, no execution, no notifications sent.
+review, knowledge graph over notes/tasks/tags, Pomodoro-style
+focus sessions, JSON export/import for backup/portability. No
+external calls, no connectors, no execution, no notifications
+sent, no background timers.
 """
 from __future__ import annotations
 
@@ -16,9 +17,10 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import graph, planner, portability, recurrence, review
+from . import focus, graph, planner, portability, recurrence, review
 from .models import (
-    ApprovalOut, DailyPlanResponse, ExportPayload, GraphResponse,
+    ApprovalOut, DailyPlanResponse, ExportPayload, FocusSessionOut,
+    FocusStart, FocusStatsResponse, GraphResponse,
     ImportPayload,
     ImportResult, NoteCreate, NoteOut, PlanRequest, PlanResponse,
     RemindersResponse, SearchHit, TaskCreate, TaskOut, TaskStatus,
@@ -203,6 +205,78 @@ def create_app(store: Store | None = None) -> FastAPI:
         items to the most recent ones; truncation is reported."""
         return graph.build_graph(db().list_notes(), db().list_tasks(),
                                  threshold=threshold, limit=limit)
+
+    # -- focus sessions --------------------------------------------------
+    @app.post("/focus/start", response_model=FocusSessionOut,
+              status_code=201)
+    def focus_start(payload: FocusStart) -> dict:
+        """Start a Pomodoro-style focus session (default 25 minutes).
+
+        Optionally linked to an open task; the label snapshots the
+        task title. One session at a time — starting while one is
+        running is a 409, never a silent overlap/abandon. Starting
+        does not change the task's status."""
+        label = payload.label
+        if payload.task_id is not None:
+            task = db().get_task(payload.task_id)
+            if task is None:
+                raise HTTPException(404, "task not found")
+            if task["status"] in ("done", "dropped"):
+                raise HTTPException(
+                    422, "cannot focus on a done or dropped task")
+            label = label or task["title"]
+        session = db().start_focus(payload.task_id,
+                                   label or "Focus session",
+                                   payload.minutes)
+        if session is None:
+            running = db().running_focus()
+            raise HTTPException(
+                409, "a focus session is already running"
+                + (f" (id {running['id']})" if running else "")
+                + "; complete or abandon it first")
+        return focus.session_view(session)
+
+    @app.get("/focus/current", response_model=FocusSessionOut | None)
+    def focus_current() -> dict | None:
+        """The running session (with elapsed/remaining as of now),
+        or null. Read-only; an overdue session is reported, never
+        auto-completed."""
+        running = db().running_focus()
+        return focus.session_view(running) if running else None
+
+    def _end_focus(session_id: int, outcome: str) -> dict:
+        if db().get_focus(session_id) is None:
+            raise HTTPException(404, "focus session not found")
+        ended = db().end_focus(session_id, outcome)
+        if ended is None:
+            raise HTTPException(409, "focus session already ended")
+        return focus.session_view(ended)
+
+    @app.post("/focus/{session_id}/complete",
+              response_model=FocusSessionOut)
+    def focus_complete(session_id: int) -> dict:
+        """Record completion. Counted minutes are actual elapsed
+        time capped at planned; the linked task is not marked done
+        (that stays a separate user decision)."""
+        return _end_focus(session_id, "completed")
+
+    @app.post("/focus/{session_id}/abandon",
+              response_model=FocusSessionOut)
+    def focus_abandon(session_id: int) -> dict:
+        """Record abandonment. Partial minutes are kept and reported
+        separately in stats, not hidden and not counted as a
+        completion."""
+        return _end_focus(session_id, "abandoned")
+
+    @app.get("/focus/stats", response_model=FocusStatsResponse)
+    def focus_stats(
+        stats_date: date | None = Query(default=None, alias="date"),
+    ) -> dict:
+        """Today + Monday-Sunday week focus stats by start date:
+        sessions, completions, completion rate, focus/partial
+        minutes. Read-only, from recorded sessions only."""
+        return focus.focus_stats(db().list_focus_sessions(),
+                                 reference=stats_date)
 
     # -- export / import -------------------------------------------------
     @app.get("/export", response_model=ExportPayload)

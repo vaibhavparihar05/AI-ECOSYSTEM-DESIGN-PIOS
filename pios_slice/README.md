@@ -139,6 +139,31 @@ documents every update in
   SVG graph (same memory, same layout; no external assets) with a
   legend, threshold selector, and click/keyboard node inspection
   that highlights neighbours and lists connections.
+- **Focus sessions:** Pomodoro-style timer records.
+  `POST /focus/start` (`task_id` optional — must be an open task,
+  its title snapshots as the label; `label` optional; `minutes`
+  default 25, 1–180) starts a session; `POST /focus/{id}/complete`
+  and `POST /focus/{id}/abandon` close it; `GET /focus/current`
+  returns the running session with elapsed/remaining as of now (or
+  `null`); `GET /focus/stats` (`?date=` optional) reports today and
+  the Monday–Sunday week: sessions started/completed/abandoned/
+  running, completion rate (completed ÷ ended, `null` when nothing
+  has ended — never a fabricated 0%), focus minutes, partial
+  (abandoned) minutes reported separately, and planned minutes.
+  One session at a time: starting while one runs is a 409, and
+  ending an already-ended session is a 409, so history cannot be
+  rewritten. Counting is deliberately conservative: counted minutes
+  are actual elapsed time **capped at the planned minutes** —
+  finishing early counts only time spent, and leaving a finished
+  timer running for hours counts no more than planned. Sessions
+  belong to the day/week they *started* (UTC dates, same convention
+  as the weekly review). Honest limits: there is **no background
+  timer, scheduler, or notification** — the demo UI counts down in
+  the browser from the server-recorded start time, and when time
+  runs out nothing happens until you press complete or abandon
+  (never auto-completed). Starting/completing a session does not
+  change the linked task's status. Focus sessions are not yet part
+  of export/import (notes/tasks/approvals only) — roadmap.
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
@@ -160,7 +185,8 @@ documents every update in
   preview → import).
 - **Demo UI:** `GET /` serves a single-page vanilla-JS interface
   (add note/task, your-memory list, search with scores, plan,
-  approve/reject, reminders, weekly review, knowledge graph,
+  approve/reject, reminders, focus timer with browser countdown,
+  weekly review, knowledge graph,
   mark-done with
   next-occurrence feedback, export download + import preview/apply)
   with no
@@ -205,6 +231,7 @@ Layering: `app/main.py` (routes) → `app/store.py` (SQLite),
 `app/recurrence.py` (recurring-task date arithmetic + reminders),
 `app/review.py` (weekly review aggregation),
 `app/graph.py` (knowledge-graph derivation),
+`app/focus.py` (focus-session counting rules + stats),
 `app/portability.py` (export/import),
 `app/models.py` (schemas).
 
@@ -244,8 +271,10 @@ Then open <http://localhost:8000/> and:
 
 1. **Search** `spring boot` — seeded notes/tasks come back ranked
    with scores.
-2. **Check Today's plan, Reminders, Weekly review and the
-   Knowledge graph** — seeded tasks ranked with priority scores
+2. **Check Today's plan, Reminders, Focus session, Weekly review
+   and the Knowledge graph** — start a 1-minute focus session on a
+   seeded task to see the browser countdown and today/week stats,
+   seeded tasks ranked with priority scores
    and reasons, overdue/soon-due listed by urgency, and seeded
    notes/tasks/tags drawn as a clickable SVG graph (try the
    similarity threshold selector). One seeded task repeats weekly;
@@ -283,6 +312,11 @@ a seeded local run, regenerated as the UI changes.
 | GET | `/plan/today?date=&capacity=&limit=` | Ranked daily plan + overload warnings + approval summary (read-only) |
 | GET | `/review/weekly?date=&limit=` | Monday–Sunday review: completed/created/overdue-carried/decisions, highlights, activity streaks, next-week priorities (read-only) |
 | GET | `/graph?threshold=&limit=` | Knowledge graph over notes/tasks/tags: tagged, shared-tag, similarity, mention edges (derived, read-only) |
+| POST | `/focus/start` | Start a focus session (`task_id`/`label` optional, `minutes` default 25); 409 if one is already running |
+| GET | `/focus/current` | Running focus session with elapsed/remaining, or `null` (never auto-completed) |
+| POST | `/focus/{id}/complete` | Record completion; counted minutes = actual elapsed capped at planned |
+| POST | `/focus/{id}/abandon` | Record abandonment; partial minutes kept and reported separately |
+| GET | `/focus/stats?date=` | Today + Monday–Sunday week focus stats: sessions, completion rate, focus/partial minutes |
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
@@ -301,6 +335,11 @@ curl 'localhost:8000/search?q=spring+boot+roles'
 curl 'localhost:8000/plan/today'
 curl 'localhost:8000/review/weekly'
 curl 'localhost:8000/graph?threshold=0.25'
+curl -X POST localhost:8000/focus/start -H 'content-type: application/json' \
+  -d '{"minutes":25,"label":"Revise Spring Boot security"}'
+curl localhost:8000/focus/current
+curl -X POST localhost:8000/focus/1/complete
+curl localhost:8000/focus/stats
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
   -d '{"goal":"Apply for backend job roles"}'
 curl -X POST localhost:8000/approvals/1/approve
@@ -317,7 +356,12 @@ pytest -q
 ```
 
 Covers note/task CRUD and delete, status pipeline + filtering,
-knowledge graph (note/task/tag nodes, case-insensitive tag
+focus sessions (start/complete/abandon lifecycle, one-running 409,
+double-end 409, minutes/task validation, counted minutes as actual
+elapsed capped at planned, today/week stats with completion rate
+and partial minutes from seeded timestamps, empty stats with null
+rate, pre-focus database gaining the table in place, UI timer
+markers), knowledge graph (note/task/tag nodes, case-insensitive tag
 identity, tagged/shared-tag edges incl. ubiquitous-tag hairball
 guard, similarity threshold + score-breakdown arithmetic,
 phrase/wikilink mention links with short-title and self-mention

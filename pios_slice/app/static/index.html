@@ -111,6 +111,12 @@
   .graph-node:focus-visible circle,.graph-node:focus-visible rect{stroke:var(--accent-3);stroke-width:3}
   .graph-dim{opacity:.15}
   .graph-detail{margin-top:.7rem}
+  /* Focus timer */
+  .focus-clock{font-size:3rem;font-weight:800;letter-spacing:-.03em;line-height:1.1;text-align:center;
+    font-variant-numeric:tabular-nums;margin:.4rem 0}
+  .focus-clock.overdue{color:var(--warn)}
+  .focus-label{text-align:center;font-weight:700}
+  .focus-stats{text-align:center}
   footer{margin-top:1.6rem;padding-top:1.1rem;border-top:1px solid var(--border);color:var(--muted);font-size:.9rem;
     display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
   footer a{color:var(--accent);font-weight:700}
@@ -216,6 +222,32 @@
       <p class="meta" id="reminders-summary"></p>
     </section>
 
+
+    <section class="card wide">
+      <div class="row"><h2><span class="ic teal" aria-hidden="true">◉</span>Focus session</h2>
+      <button type="button" class="secondary" id="refresh-focus">Refresh</button></div>
+      <p class="hint">Pomodoro-style timer. The countdown runs in your browser; the server only records your start / complete / abandon actions — no background timer, no notification, and a finished timer is never auto-completed. Counted minutes are actual time, capped at the planned minutes.</p>
+      <div id="focus-idle">
+        <label for="focus-task">Task (optional)</label>
+        <select id="focus-task"><option value="">No task — free focus</option></select>
+        <label for="focus-label">Label (optional)</label>
+        <input id="focus-label" maxlength="200" placeholder="Revise Spring Boot security">
+        <label for="focus-minutes">Minutes</label>
+        <input id="focus-minutes" type="number" min="1" max="180" step="1" value="25">
+        <button type="button" id="focus-start">Start focus</button>
+      </div>
+      <div id="focus-running" hidden>
+        <div class="focus-label" id="focus-running-label"></div>
+        <div class="focus-clock" id="focus-clock" role="timer" aria-label="Focus time remaining">25:00</div>
+        <div class="bar" role="img" id="focus-progress-wrap" aria-label="Focus progress"><div id="focus-progress" style="width:0%"></div></div>
+        <p class="meta focus-stats" id="focus-running-meta"></p>
+        <div class="actions" style="justify-content:center">
+          <button type="button" class="approve" id="focus-complete">Complete</button>
+          <button type="button" class="reject" id="focus-abandon">Abandon</button>
+        </div>
+      </div>
+      <p class="meta focus-stats" id="focus-stats" aria-live="polite"></p>
+    </section>
 
     <section class="card wide">
       <div class="row"><h2><span class="ic violet" aria-hidden="true">▤</span>Weekly review</h2>
@@ -690,6 +722,94 @@ async function loadGraph(){
 }
 document.getElementById("refresh-graph").addEventListener("click", loadGraph);
 document.getElementById("graph-threshold").addEventListener("change", loadGraph);
+let focusSession = null;
+let focusTimer = null;
+function focusClockText(totalSeconds){
+  const s = Math.max(0, Math.floor(totalSeconds));
+  return String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
+}
+function renderFocus(){
+  const idle = document.getElementById("focus-idle");
+  const running = document.getElementById("focus-running");
+  if(focusTimer){ clearInterval(focusTimer); focusTimer = null; }
+  if(!focusSession){
+    idle.hidden = false; running.hidden = true; return;
+  }
+  idle.hidden = true; running.hidden = false;
+  document.getElementById("focus-running-label").textContent = focusSession.label;
+  const planned = focusSession.planned_minutes*60;
+  const startedMs = Date.parse(focusSession.started_at);
+  const tick = ()=>{
+    // Client-side countdown only, derived from the server-recorded
+    // start time. Reaching zero changes nothing on the server: the
+    // user still chooses Complete or Abandon.
+    const elapsed = Math.max(0, Math.floor((Date.now()-startedMs)/1000));
+    const remaining = planned - elapsed;
+    const clock = document.getElementById("focus-clock");
+    clock.textContent = focusClockText(remaining);
+    clock.classList.toggle("overdue", remaining < 0);
+    clock.setAttribute("aria-label", remaining >= 0
+      ? "Focus time remaining "+focusClockText(remaining)
+      : "Planned focus time finished "+focusClockText(-remaining)+" ago; waiting for you to complete or abandon");
+    const pct = Math.max(0, Math.min(100, Math.round(elapsed/planned*100)));
+    document.getElementById("focus-progress").style.width = pct+"%";
+    document.getElementById("focus-progress-wrap")
+      .setAttribute("aria-label","Focus progress "+pct+" percent");
+    document.getElementById("focus-running-meta").textContent =
+      focusSession.planned_minutes+" planned minutes · elapsed "+
+      focusClockText(elapsed)+
+      (remaining < 0 ? " · time up — complete or abandon when ready; nothing was auto-completed" : "");
+  };
+  tick();
+  focusTimer = setInterval(tick, 1000);
+}
+async function loadFocus(){
+  try{
+    const [current, stats] = await Promise.all([
+      api("/focus/current"), api("/focus/stats")]);
+    focusSession = current;
+    renderFocus();
+    const fmt = p=>p.focus_minutes+" focus min"+
+      (p.partial_minutes ? " + "+p.partial_minutes+" partial" : "")+
+      " · "+p.completed+" completed / "+p.abandoned+" abandoned"+
+      (p.completion_rate===null ? "" :
+        " ("+Math.round(p.completion_rate*100)+"% completion)");
+    document.getElementById("focus-stats").textContent =
+      "Today: "+fmt(stats.today)+" · This week: "+fmt(stats.week);
+  }catch(err){ setStatus(String(err)); }
+}
+document.getElementById("refresh-focus").addEventListener("click", loadFocus);
+document.getElementById("focus-start").addEventListener("click", async ()=>{
+  const taskValue = document.getElementById("focus-task").value;
+  const minutes = parseInt(document.getElementById("focus-minutes").value, 10);
+  if(!Number.isInteger(minutes) || minutes < 1 || minutes > 180){
+    setStatus("Focus minutes must be between 1 and 180."); return;
+  }
+  try{
+    focusSession = await api("/focus/start",{method:"POST",body:JSON.stringify({
+      task_id: taskValue ? parseInt(taskValue,10) : null,
+      label: document.getElementById("focus-label").value.trim() || null,
+      minutes})});
+    setStatus("Focus session started: "+focusSession.label+
+      " ("+focusSession.planned_minutes+" minutes).");
+    renderFocus(); loadFocus();
+  }catch(err){ setStatus(String(err)); loadFocus(); }
+});
+async function endFocus(verb){
+  if(!focusSession) return;
+  try{
+    const ended = await api("/focus/"+focusSession.id+"/"+verb,{method:"POST"});
+    setStatus(verb==="complete"
+      ? "Focus complete: "+ended.counted_minutes+" counted minute(s). The linked task was not marked done."
+      : "Focus abandoned: "+ended.counted_minutes+" partial minute(s) recorded.");
+    focusSession = null;
+    renderFocus(); loadFocus();
+  }catch(err){ setStatus(String(err)); loadFocus(); }
+}
+document.getElementById("focus-complete")
+  .addEventListener("click", ()=>endFocus("complete"));
+document.getElementById("focus-abandon")
+  .addEventListener("click", ()=>endFocus("abandon"));
 async function loadMemory(){
   const notesEl = document.getElementById("notes-list");
   const tasksEl = document.getElementById("tasks-list");
@@ -701,6 +821,18 @@ async function loadMemory(){
     tasks.forEach(t=>{ by[t.status]=(by[t.status]||0)+1; });
     document.getElementById("stat-tasks-sub").textContent =
       Object.keys(by).sort().map(k=>by[k]+" "+k).join(" · ");
+    const focusTask = document.getElementById("focus-task");
+    const chosen = focusTask.value;
+    focusTask.replaceChildren();
+    const free = document.createElement("option");
+    free.value = ""; free.textContent = "No task — free focus";
+    focusTask.appendChild(free);
+    tasks.filter(t=>t.status==="todo" || t.status==="doing").forEach(t=>{
+      const opt = document.createElement("option");
+      opt.value = t.id; opt.textContent = t.title;
+      focusTask.appendChild(opt);
+    });
+    focusTask.value = chosen;
     notesEl.replaceChildren();
     if(!notes.length) notesEl.appendChild(emptyState("No notes yet. Add one above or run the demo seed."));
     notes.slice(0,8).forEach(n=>{
@@ -782,6 +914,7 @@ loadMemory();
 loadApprovals();
 loadToday();
 loadReminders();
+loadFocus();
 loadWeekly();
 loadGraph();
 </script>

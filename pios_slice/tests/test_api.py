@@ -1223,3 +1223,170 @@ def test_graph_ubiquitous_tag_does_not_hairball(client):
     tagged_demo = [e for e in _edges(data, "tagged")
                    if e["target"] == "tag:demo"]
     assert len(tagged_demo) == 5
+
+
+# -- focus sessions -------------------------------------------------------
+
+
+def test_focus_lifecycle_complete_counts_actual_capped(client):
+    task = client.post("/tasks", json={"title": "Revise SQL"}).json()
+    r = client.post("/focus/start", json={"task_id": task["id"]})
+    assert r.status_code == 201
+    session = r.json()
+    assert session["status"] == "running"
+    assert session["planned_minutes"] == 25  # default
+    assert session["label"] == "Revise SQL"  # task title snapshot
+    assert session["counted_minutes"] is None  # not final while running
+    assert session["remaining_seconds"] <= 25 * 60
+    assert session["overdue"] is False
+    # Starting a session does not move the task.
+    assert client.get("/tasks").json()[0]["status"] == "todo"
+
+    current = client.get("/focus/current").json()
+    assert current["id"] == session["id"]
+
+    done = client.post(f"/focus/{session['id']}/complete").json()
+    assert done["status"] == "completed"
+    assert done["ended_at"] is not None
+    # Completed almost immediately: counted minutes are the actual
+    # elapsed time (near zero), never the full planned 25.
+    assert done["elapsed_seconds"] < 60
+    assert done["counted_minutes"] < 1
+    assert client.get("/focus/current").json() is None
+    # Completing focus does not mark the task done.
+    assert client.get("/tasks").json()[0]["status"] == "todo"
+
+
+def test_focus_abandon_partial_and_double_end_conflicts(client):
+    session = client.post(
+        "/focus/start",
+        json={"label": "Reading", "minutes": 50}).json()
+    assert session["task_id"] is None
+    abandoned = client.post(f"/focus/{session['id']}/abandon").json()
+    assert abandoned["status"] == "abandoned"
+    assert abandoned["counted_minutes"] < 1  # partial, honestly small
+    # History cannot be rewritten by ending again either way.
+    assert client.post(
+        f"/focus/{session['id']}/abandon").status_code == 409
+    assert client.post(
+        f"/focus/{session['id']}/complete").status_code == 409
+    assert client.post("/focus/9999/complete").status_code == 404
+    assert client.post("/focus/9999/abandon").status_code == 404
+
+
+def test_focus_one_running_and_validation(client):
+    first = client.post("/focus/start", json={"minutes": 10}).json()
+    assert first["label"] == "Focus session"
+    # One focus at a time: no silent overlap or auto-abandon.
+    assert client.post(
+        "/focus/start", json={"minutes": 10}).status_code == 409
+    client.post(f"/focus/{first['id']}/abandon")
+
+    assert client.post(
+        "/focus/start", json={"minutes": 0}).status_code == 422
+    assert client.post(
+        "/focus/start", json={"minutes": 181}).status_code == 422
+    assert client.post(
+        "/focus/start", json={"minutes": "abc"}).status_code == 422
+    assert client.post(
+        "/focus/start", json={"task_id": 9999}).status_code == 404
+    task = client.post("/tasks", json={"title": "Done thing"}).json()
+    client.patch(f"/tasks/{task['id']}", json={"status": "done"})
+    assert client.post(
+        "/focus/start",
+        json={"task_id": task["id"]}).status_code == 422
+    # Blank label falls back instead of storing an empty string.
+    s = client.post("/focus/start",
+                    json={"label": "   ", "minutes": 5}).json()
+    assert s["label"] == "Focus session"
+    client.post(f"/focus/{s['id']}/complete")
+
+
+def test_focus_stats_today_week_and_completion_rate(tmp_path):
+    store = Store(str(tmp_path / "focus.db"))
+    app = create_app(store)
+    with TestClient(app) as client:
+        def seed(started, ended, outcome, minutes=25):
+            s = store.start_focus(None, "seed", minutes,
+                                  started_at=started)
+            assert s is not None
+            if outcome:
+                store.end_focus(s["id"], outcome, ended_at=ended)
+            return s
+
+        # Reference: Sunday 2026-12-27; week Mon 21 - Sun 27.
+        # Today: completed 30 elapsed on 25 planned -> capped at 25.
+        seed("2026-12-27T09:00:00+00:00", "2026-12-27T09:30:00+00:00",
+             "completed", 25)
+        # Today: abandoned after 10 of 25 -> 10 partial minutes.
+        seed("2026-12-27T10:00:00+00:00", "2026-12-27T10:10:00+00:00",
+             "abandoned", 25)
+        # Monday: completed early, 40 of 50 planned -> counts 40.
+        seed("2026-12-21T09:00:00+00:00", "2026-12-21T09:40:00+00:00",
+             "completed", 50)
+        # Previous Sunday: outside this week entirely.
+        seed("2026-12-20T09:00:00+00:00", "2026-12-20T09:25:00+00:00",
+             "completed", 25)
+        # Still running today: started counts, rate denominator does not.
+        seed("2026-12-27T11:00:00+00:00", None, None, 25)
+
+        stats = client.get(
+            "/focus/stats", params={"date": "2026-12-27"}).json()
+        assert stats["week_start"] == "2026-12-21"
+        assert stats["week_end"] == "2026-12-27"
+        today, week = stats["today"], stats["week"]
+        assert today["sessions_started"] == 3
+        assert (today["completed"], today["abandoned"],
+                today["running"]) == (1, 1, 1)
+        assert today["focus_minutes"] == 25  # capped, not 30
+        assert today["partial_minutes"] == 10
+        assert today["total_recorded_minutes"] == 35
+        assert today["completion_rate"] == 0.5
+        assert week["sessions_started"] == 4
+        assert week["focus_minutes"] == 65  # 25 + 40, prev week excluded
+        assert week["partial_minutes"] == 10
+        assert week["completion_rate"] == round(2 / 3, 3)
+        assert stats["running"]["label"] == "seed"
+        assert "no background timer" in stats["note"]
+
+
+def test_focus_stats_empty_current_null_and_ui(client):
+    assert client.get("/focus/current").json() is None
+    stats = client.get("/focus/stats").json()
+    assert stats["today"]["sessions_started"] == 0
+    assert stats["today"]["completion_rate"] is None  # not fabricated
+    assert stats["today"]["focus_minutes"] == 0
+    assert stats["week"]["completion_rate"] is None
+    assert stats["running"] is None
+
+    html = client.get("/").text
+    for marker in ("Focus session", 'id="focus-start"',
+                   'id="focus-complete"', 'id="focus-abandon"',
+                   'id="focus-clock"', 'id="focus-task"',
+                   'id="focus-minutes"', 'id="focus-stats"',
+                   "never auto-completed"):
+        assert marker in html
+
+
+def test_focus_table_created_on_pre_focus_database(tmp_path):
+    # A database from before focus sessions existed gains the table
+    # in place (CREATE TABLE IF NOT EXISTS); existing rows survive.
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', "
+        "tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO notes(title, body, tags, created_at) "
+        "VALUES ('old note', '', '[]', '2026-12-20T09:00:00+00:00')")
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert [n["title"] for n in store.list_notes()] == ["old note"]
+    session = store.start_focus(None, "after upgrade", 25)
+    assert session["status"] == "running"
+    ended = store.end_focus(session["id"], "completed")
+    assert ended["status"] == "completed"

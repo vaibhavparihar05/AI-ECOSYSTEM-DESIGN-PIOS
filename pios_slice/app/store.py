@@ -39,6 +39,17 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at TEXT NOT NULL,
     decided_at TEXT
 );
+CREATE TABLE IF NOT EXISTS focus_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER,
+    label TEXT NOT NULL DEFAULT 'Focus session',
+    planned_minutes INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    elapsed_seconds INTEGER,
+    counted_minutes REAL
+);
 """
 
 
@@ -264,6 +275,78 @@ class Store:
         if cur.rowcount:
             return self.get_approval(approval_id)
         return None  # missing or already decided
+
+    # -- focus sessions --------------------------------------------------
+    # Pomodoro-style records (see app/focus.py for counting rules).
+    # The server never ends a session by itself: a row is 'running'
+    # from the user's start action until their complete/abandon
+    # action, however long that takes. task_id is a plain reference
+    # (no foreign key) and label snapshots the task title, so
+    # deleting a task later does not erase focus history.
+    def start_focus(self, task_id: int | None, label: str,
+                    planned_minutes: int,
+                    started_at: str | None = None) -> dict | None:
+        """Start a session, or None if one is already running.
+
+        One focus at a time: a second start while a session is
+        running is refused (the API layer turns this into a 409)
+        rather than silently abandoning or overlapping sessions.
+        """
+        if self.running_focus() is not None:
+            return None
+        cur = self._conn.execute(
+            "INSERT INTO focus_sessions(task_id, label, planned_minutes, "
+            "status, started_at) VALUES (?,?,?,'running',?)",
+            (task_id, label, planned_minutes, started_at or _now()),
+        )
+        self._conn.commit()
+        return self.get_focus(cur.lastrowid)
+
+    def get_focus(self, session_id: int) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM focus_sessions WHERE id=?",
+            (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def running_focus(self) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM focus_sessions WHERE status='running' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def list_focus_sessions(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM focus_sessions ORDER BY id DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    def end_focus(self, session_id: int, outcome: str,
+                  ended_at: str | None = None) -> dict | None:
+        """Close a running session as completed/abandoned.
+
+        Records the real elapsed time and the counted minutes
+        (actual, capped at planned — see app/focus.py). Returns
+        None when the session is missing or already ended, so a
+        repeated complete/abandon can never rewrite history.
+        Completing a focus session does not change the linked
+        task's status; that stays the user's separate decision.
+        """
+        from .focus import counted_minutes, elapsed_seconds
+
+        session = self.get_focus(session_id)
+        if session is None or session["status"] != "running":
+            return None
+        ended = ended_at or _now()
+        elapsed = elapsed_seconds(session["started_at"], ended)
+        cur = self._conn.execute(
+            "UPDATE focus_sessions SET status=?, ended_at=?, "
+            "elapsed_seconds=?, counted_minutes=? "
+            "WHERE id=? AND status='running'",
+            (outcome, ended, elapsed,
+             counted_minutes(session["planned_minutes"], elapsed),
+             session_id),
+        )
+        self._conn.commit()
+        return self.get_focus(session_id) if cur.rowcount else None
 
     # -- bulk import -----------------------------------------------------
     def import_batch(self, notes: list[dict], tasks: list[dict],
