@@ -7,6 +7,7 @@ wait for human approval. No external calls, no connectors, no execution.
 """
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -14,8 +15,8 @@ from fastapi.responses import FileResponse
 
 from . import planner
 from .models import (
-    ApprovalOut, NoteCreate, NoteOut, PlanRequest, PlanResponse,
-    SearchHit, TaskCreate, TaskOut, TaskStatus, TaskUpdate,
+    ApprovalOut, DailyPlanResponse, NoteCreate, NoteOut, PlanRequest,
+    PlanResponse, SearchHit, TaskCreate, TaskOut, TaskStatus, TaskUpdate,
 )
 from .search import rank
 from .store import Store
@@ -70,7 +71,8 @@ def create_app(store: Store | None = None) -> FastAPI:
     def create_task(payload: TaskCreate) -> dict:
         return db().add_task(payload.title, payload.detail,
                              payload.status.value,
-                             payload.due_date.isoformat() if payload.due_date else None)
+                             payload.due_date.isoformat() if payload.due_date else None,
+                             payload.tags)
 
     @app.get("/tasks", response_model=list[TaskOut])
     def list_tasks(status: TaskStatus | None = None) -> list[dict]:
@@ -98,11 +100,23 @@ def create_app(store: Store | None = None) -> FastAPI:
             [{"kind": "note", "id": n["id"], "title": n["title"],
               "text": n["body"] + " " + " ".join(n["tags"])} for n in db().list_notes()]
             + [{"kind": "task", "id": t["id"], "title": t["title"],
-                "text": t["detail"]} for t in db().list_tasks()]
+                "text": t["detail"] + " " + " ".join(t["tags"])}
+               for t in db().list_tasks()]
         )
         return rank(q, docs)[:limit]
 
     # -- planner + approvals -------------------------------------------
+    @app.get("/plan/today", response_model=DailyPlanResponse)
+    def plan_today(
+        plan_date: date | None = Query(default=None, alias="date"),
+        capacity: int = Query(default=planner.DEFAULT_CAPACITY, ge=1, le=20),
+        limit: int = Query(default=10, ge=1, le=50),
+    ) -> dict:
+        """Ranked open tasks for the day. Read-only; executes nothing."""
+        return planner.daily_plan(db().list_tasks(), db().list_approvals(),
+                                  today=plan_date, capacity=capacity,
+                                  limit=limit)
+
     @app.post("/plan", response_model=PlanResponse, status_code=201)
     def plan(payload: PlanRequest) -> dict:
         proposals = planner.propose(payload.goal, db().list_notes(), db().list_tasks())

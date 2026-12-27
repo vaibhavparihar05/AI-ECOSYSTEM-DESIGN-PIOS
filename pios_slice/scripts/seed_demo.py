@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -40,22 +41,24 @@ DEMO_NOTES = [
      ["demo", "learning"]),
 ]
 
+# (title, detail, status, due in N days from seeding, tags) — relative
+# due dates keep the daily-plan demo meaningful whenever it is seeded.
 DEMO_TASKS = [
     ("Demo: apply to backend roles",
      "Shortlist Pune Spring Boot roles and tailor the resume per JD.",
-     "doing", None),
+     "doing", 0, ["demo", "career"]),
     ("Demo: revise Spring Boot security",
      "JWT filter chain and BCrypt notes before the next interview.",
-     "todo", None),
+     "todo", 1, ["demo", "interview"]),
     ("Demo: practise SQL queries",
      "Joins, group by, window functions with example tables.",
-     "todo", None),
+     "todo", 3, ["demo", "learning"]),
     ("Demo: update portfolio README",
      "Link the PIOS slice demo and keep status labels honest.",
-     "todo", None),
+     "todo", None, ["demo"]),
     ("Demo: mock interview",
      "Explain the job tracker API architecture out loud in five minutes.",
-     "done", None),
+     "done", None, ["demo"]),
 ]
 
 
@@ -68,8 +71,10 @@ def seed(store: Store, force: bool = False) -> dict:
                 "tasks": existing_tasks}
     for title, body, tags in DEMO_NOTES:
         store.add_note(title, body, tags)
-    for title, detail, status, due_date in DEMO_TASKS:
-        store.add_task(title, detail, status, due_date)
+    for title, detail, status, due_in_days, tags in DEMO_TASKS:
+        due_date = (None if due_in_days is None else
+                    (date.today() + timedelta(days=due_in_days)).isoformat())
+        store.add_task(title, detail, status, due_date, tags)
     return {"seeded": True, "notes": len(DEMO_NOTES),
             "tasks": len(DEMO_TASKS)}
 

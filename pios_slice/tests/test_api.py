@@ -262,3 +262,110 @@ def test_search_api_exposes_embedding_breakdown(client):
     assert all("embedding_score" in h for h in hits)
     assert any(h["title"] == "Car service" and h["word_score"] == 0
                and h["embedding_score"] > 0.2 for h in hits)
+
+
+def test_daily_plan_scoring_order_and_reasons(client):
+    # Fixed plan date keeps the ranking deterministic.
+    client.post("/tasks", json={"title": "Far future", "due_date": "2027-01-20"})
+    client.post("/tasks", json={"title": "Due today plain",
+                                "due_date": "2026-12-27"})
+    client.post("/tasks", json={"title": "Overdue urgent doing",
+                                "status": "doing", "due_date": "2026-12-25",
+                                "tags": ["urgent", "career"]})
+    client.post("/tasks", json={"title": "No date tagged",
+                                "tags": ["important"]})
+    client.post("/tasks", json={"title": "Already done", "status": "done",
+                                "due_date": "2026-12-20", "tags": ["urgent"]})
+
+    plan = client.get("/plan/today", params={"date": "2026-12-27"}).json()
+    titles = [t["title"] for t in plan["ranked"]]
+    # Overdue+doing+tags first, then due-today; closed tasks excluded.
+    assert titles[0] == "Overdue urgent doing"
+    assert titles[1] == "Due today plain"
+    assert "Already done" not in titles
+    assert plan["ranked"][0]["bucket"] == "overdue"
+    assert plan["ranked"][1]["bucket"] == "due_today"
+    # Breakdown arithmetic + human reasons on every ranked task.
+    for t in plan["ranked"]:
+        b = t["score_breakdown"]
+        assert t["priority_score"] == b["due"] + b["status"] + b["tags"]
+        assert t["reasons"]
+    assert any("overdue by 2 days" in r for r in plan["ranked"][0]["reasons"])
+    assert any("urgent" in r for r in plan["ranked"][0]["reasons"])
+    # Tag weight beats a far-future date: tagged undated > far future.
+    assert titles.index("No date tagged") < titles.index("Far future")
+    assert plan["summary"] == {"open": 4, "overdue": 1, "due_today": 1,
+                                "doing": 1, "no_date": 1}
+    # Honest labelling + read-only: planning created nothing.
+    assert "not an LLM" in plan["note"]
+    assert len(client.get("/tasks").json()) == 5
+    assert client.get("/approvals").json() == []
+
+
+def test_daily_plan_overload_and_wip_warnings(client):
+    for i in range(4):
+        client.post("/tasks", json={"title": f"Overdue {i}",
+                                    "due_date": "2026-12-26"})
+    for i in range(3):
+        client.post("/tasks", json={"title": f"Today {i}", "status": "doing",
+                                    "due_date": "2026-12-27"})
+    client.post("/tasks", json={"title": "Extra doing", "status": "doing"})
+
+    plan = client.get("/plan/today",
+                      params={"date": "2026-12-27", "capacity": 5}).json()
+    types = {w["type"] for w in plan["warnings"]}
+    assert types == {"overdue", "overload", "wip"}
+    overload = next(w for w in plan["warnings"] if w["type"] == "overload")
+    assert "7 tasks" in overload["message"] and "capacity of 5" in overload["message"]
+    # Raising capacity above the load removes only the overload warning.
+    plan = client.get("/plan/today",
+                      params={"date": "2026-12-27", "capacity": 10}).json()
+    assert {w["type"] for w in plan["warnings"]} == {"overdue", "wip"}
+    # Limit trims the ranked list, not the summary counts.
+    plan = client.get("/plan/today",
+                      params={"date": "2026-12-27", "limit": 3}).json()
+    assert len(plan["ranked"]) == 3 and plan["summary"]["open"] == 8
+    assert client.get("/plan/today", params={"capacity": 0}).status_code == 422
+
+
+def test_daily_plan_empty_and_approval_summary(client):
+    plan = client.get("/plan/today", params={"date": "2026-12-27"}).json()
+    assert plan["ranked"] == [] and plan["warnings"] == []
+    assert plan["summary"]["open"] == 0
+    assert plan["approvals"] == {"pending": 0, "approved": 0, "rejected": 0,
+                                  "total": 0, "oldest_pending_at": None}
+
+    proposals = client.post(
+        "/plan", json={"goal": "Learn, build a project and apply for a job"}
+    ).json()["proposals"]
+    assert len(proposals) > 2
+    client.post(f"/approvals/{proposals[0]['id']}/approve")
+    client.post(f"/approvals/{proposals[1]['id']}/reject")
+    plan = client.get("/plan/today", params={"date": "2026-12-27"}).json()
+    summary = plan["approvals"]
+    assert summary["approved"] == 1 and summary["rejected"] == 1
+    assert summary["pending"] == len(proposals) - 2
+    assert summary["total"] == len(proposals)
+    assert summary["oldest_pending_at"] is not None
+
+
+def test_task_tags_roundtrip_and_score_units():
+    from datetime import date
+
+    from app.planner import score_task
+
+    today = date(2026, 12, 27)
+    # Tag cap: urgent(30)+important(20) is capped at 30.
+    scored = score_task({"status": "todo", "due_date": None,
+                         "tags": ["Urgent", "#important", ""]}, today)
+    assert scored["score_breakdown"]["tags"] == 30
+    assert any("capped" in r for r in scored["reasons"])
+    # Closed tasks score zero; unknown tags get the token weight.
+    assert score_task({"status": "done", "due_date": "2026-12-01",
+                       "tags": ["urgent"]}, today)["priority_score"] == 0
+    assert score_task({"status": "todo", "due_date": None,
+                       "tags": ["misc"]}, today)["score_breakdown"]["tags"] == 3
+    # Doing beats todo at the same due date.
+    doing = score_task({"status": "doing", "due_date": "2026-12-28"}, today)
+    todo = score_task({"status": "todo", "due_date": "2026-12-28"}, today)
+    assert doing["priority_score"] > todo["priority_score"]

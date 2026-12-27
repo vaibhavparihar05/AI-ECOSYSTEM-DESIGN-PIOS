@@ -149,6 +149,8 @@
         <textarea id="task-detail" rows="3" placeholder="Pune first, Spring Boot focus"></textarea>
         <label for="task-due">Due date</label>
         <input id="task-due" type="date">
+        <label for="task-tags">Tags (comma separated)</label>
+        <input id="task-tags" placeholder="career, urgent">
         <button type="submit">Save task</button>
       </form>
     </section>
@@ -172,6 +174,15 @@
         <input id="plan-goal" required minlength="3" placeholder="Apply for backend job roles">
         <button type="submit">Propose actions</button>
       </form>
+    </section>
+
+    <section class="card wide">
+      <div class="row"><h2><span class="ic teal" aria-hidden="true">☀</span>Today's plan</h2>
+      <button type="button" class="secondary" id="refresh-today">Refresh</button></div>
+      <p class="hint">Rule-based ranking (due date + status + tag weights) — not an AI. Read-only: nothing is moved or executed.</p>
+      <ul id="today-warnings" aria-live="polite"></ul>
+      <ul id="today-list" aria-live="polite"></ul>
+      <p class="meta" id="today-approvals"></p>
     </section>
 
     <section class="card wide">
@@ -242,12 +253,13 @@ document.getElementById("note-form").addEventListener("submit", async (e)=>{
 document.getElementById("task-form").addEventListener("submit", async (e)=>{
   e.preventDefault();
   const due = document.getElementById("task-due").value;
+  const tags = document.getElementById("task-tags").value.split(",").map(s=>s.trim()).filter(Boolean);
   try{
     await api("/tasks",{method:"POST",body:JSON.stringify({
       title:document.getElementById("task-title").value,
       detail:document.getElementById("task-detail").value,
-      due_date:due||null})});
-    e.target.reset(); setStatus("Task saved."); loadMemory();
+      due_date:due||null,tags})});
+    e.target.reset(); setStatus("Task saved."); loadMemory(); loadToday();
   }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("search-form").addEventListener("submit", async (e)=>{
@@ -313,6 +325,33 @@ document.getElementById("plan-form").addEventListener("submit", async (e)=>{
   }catch(err){ setStatus(String(err)); }
 });
 document.getElementById("refresh-approvals").addEventListener("click", loadApprovals);
+async function loadToday(){
+  const list = document.getElementById("today-list");
+  const warn = document.getElementById("today-warnings");
+  try{
+    const plan = await api("/plan/today");
+    warn.replaceChildren();
+    plan.warnings.forEach(w=>{
+      const li = card("⚠ "+w.type, w.message);
+      warn.appendChild(li);
+    });
+    list.replaceChildren();
+    if(!plan.ranked.length) list.appendChild(emptyState("No open tasks. Add one above and it will be ranked here."));
+    plan.ranked.forEach((t,i)=>{
+      const li = card((i+1)+". "+t.title, t.reasons.join(" · "));
+      li.querySelector(".title").appendChild(document.createTextNode(" "));
+      li.querySelector(".title").appendChild(chip(t.bucket.replace("_"," "), t.status));
+      li.appendChild(el("div","meta","priority "+t.priority_score+
+        " (due "+t.score_breakdown.due+" + status "+t.score_breakdown.status+
+        " + tags "+t.score_breakdown.tags+")"+(t.due_date?" · due "+t.due_date:"")));
+      list.appendChild(li);
+    });
+    const a = plan.approvals;
+    document.getElementById("today-approvals").textContent =
+      "Approval queue: "+a.pending+" pending · "+a.approved+" approved · "+a.rejected+" rejected";
+  }catch(err){ setStatus(String(err)); }
+}
+document.getElementById("refresh-today").addEventListener("click", loadToday);
 async function loadMemory(){
   const notesEl = document.getElementById("notes-list");
   const tasksEl = document.getElementById("tasks-list");
@@ -344,6 +383,7 @@ async function loadMemory(){
 document.getElementById("refresh-memory").addEventListener("click", loadMemory);
 loadMemory();
 loadApprovals();
+loadToday();
 </script>
 </body>
 </html>

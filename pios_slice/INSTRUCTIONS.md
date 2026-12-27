@@ -47,7 +47,10 @@ CI runs the same tests on GitHub Actions for every push touching
    added without explicit consent controls, data-deletion paths, and a
    README privacy update in the same change.
 5. **Approval-gated actions:** the planner proposes; a human approves.
-   Execution features must keep that gate.
+   Execution features must keep that gate. The daily plan
+   (`GET /plan/today`) is read-only ranking/warnings — it must never
+   create, move, or execute tasks, and its tag weights stay published
+   in `app/planner.py` so ranking remains auditable.
 6. **Conventional commits:** `feat(pios): …`, `fix(pios): …`,
    `docs(pios): …`, `ci: …`. Merge only when checks pass.
 7. **README stays current:** if behaviour, endpoints, or run steps change,

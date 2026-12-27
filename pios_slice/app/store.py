@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     detail TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'todo',
     due_date TEXT,
+    tags TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS approvals (
@@ -50,6 +51,12 @@ class Store:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        # Migration for databases created before task tags existed.
+        columns = {row[1] for row in
+                   self._conn.execute("PRAGMA table_info(tasks)")}
+        if "tags" not in columns:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
         self._conn.commit()
 
     # -- notes ---------------------------------------------------------
@@ -82,17 +89,19 @@ class Store:
         }
 
     # -- tasks ---------------------------------------------------------
-    def add_task(self, title: str, detail: str, status: str, due_date: str | None) -> dict:
+    def add_task(self, title: str, detail: str, status: str,
+                 due_date: str | None, tags: list[str] | None = None) -> dict:
         cur = self._conn.execute(
-            "INSERT INTO tasks(title, detail, status, due_date, created_at) VALUES (?,?,?,?,?)",
-            (title, detail, status, due_date, _now()),
+            "INSERT INTO tasks(title, detail, status, due_date, tags, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (title, detail, status, due_date, json.dumps(tags or []), _now()),
         )
         self._conn.commit()
         return self.get_task(cur.lastrowid)
 
     def get_task(self, task_id: int) -> dict | None:
         row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return dict(row) if row else None
+        return self._task(row) if row else None
 
     def list_tasks(self, status: str | None = None) -> list[dict]:
         if status:
@@ -101,7 +110,16 @@ class Store:
             ).fetchall()
         else:
             rows = self._conn.execute("SELECT * FROM tasks ORDER BY id DESC").fetchall()
-        return [dict(r) for r in rows]
+        return [self._task(r) for r in rows]
+
+    @staticmethod
+    def _task(row: sqlite3.Row) -> dict:
+        task = dict(row)
+        try:
+            task["tags"] = json.loads(task.get("tags") or "[]")
+        except (TypeError, ValueError):
+            task["tags"] = []
+        return task
 
     def set_task_status(self, task_id: int, status: str) -> dict | None:
         cur = self._conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, task_id))

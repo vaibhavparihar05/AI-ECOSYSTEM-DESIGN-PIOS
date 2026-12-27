@@ -40,8 +40,8 @@ documents every update in
 
 ## What it does
 
-- **Memory:** create/list/delete notes (with tags) and tasks
-  (`todo → doing → done / dropped`, optional due date).
+- **Memory:** create/list/delete notes and tasks (both with tags;
+  tasks run `todo → doing → done / dropped`, optional due date).
 - **Search:** `GET /search?q=...` ranks notes + tasks with pure-Python
   **hybrid lexical search plus local LSA embeddings**. The lexical part
   is word TF-IDF/cosine (65%) plus character 3-5-gram TF-IDF/cosine
@@ -64,6 +64,16 @@ documents every update in
 - **Planner:** `POST /plan` with a goal returns proposed next actions.
   It is **rule-based, honestly labelled — not an LLM**. It combines
   keyword rules with related items found in your own memory.
+- **Daily plan:** `GET /plan/today` ranks open tasks with a transparent
+  priority score — due-date proximity (overdue highest) + status
+  (`doing` > `todo`) + published tag weights (e.g. `urgent` +30,
+  `career` +15, capped at +30) — each with its score breakdown and
+  plain-language reasons. It warns on overdue tasks, overload
+  (overdue + due-today above a configurable daily `capacity`, default
+  5), and too many tasks in progress at once, and summarises the
+  approval queue (pending/approved/rejected, oldest pending). It is
+  read-only: nothing is created, moved, or executed. Optional
+  `?date=YYYY-MM-DD`, `?capacity=`, `?limit=` parameters.
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
@@ -147,7 +157,8 @@ Then open <http://localhost:8000/> and:
 
 1. **Search** `spring boot` — seeded notes/tasks come back ranked
    with scores.
-2. **Plan** the goal `Apply for backend job roles` — proposals
+2. **Check Today's plan** — seeded tasks ranked with priority scores
+   and reasons; then **plan** the goal `Apply for backend job roles` — proposals
    appear under Pending approvals, matched against the seeded memory.
 3. **Approve or reject** a proposal. Only your decision is recorded;
    nothing is executed (execution is roadmap).
@@ -175,6 +186,7 @@ a seeded local run, regenerated as the UI changes.
 | DELETE | `/tasks/{id}` | Delete a task |
 | GET | `/search?q=&limit=` | Ranked search over notes + tasks |
 | POST | `/plan` | Propose next actions for a goal (all pending) |
+| GET | `/plan/today?date=&capacity=&limit=` | Ranked daily plan + overload warnings + approval summary (read-only) |
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
@@ -185,6 +197,7 @@ curl -X POST localhost:8000/notes -H 'content-type: application/json' \
 curl -X POST localhost:8000/tasks -H 'content-type: application/json' \
   -d '{"title":"Apply to backend roles","due_date":"2026-12-29"}'
 curl 'localhost:8000/search?q=spring+boot+roles'
+curl 'localhost:8000/plan/today'
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
   -d '{"goal":"Apply for backend job roles"}'
 curl -X POST localhost:8000/approvals/1/approve
@@ -199,7 +212,9 @@ pytest -q
 
 Covers note/task CRUD and delete, status pipeline + filtering, search
 ranking (hybrid lexical, LSA synonym matching from co-occurrence,
-score-breakdown arithmetic, small-corpus fallback), planner creating pending-only proposals (and no auto-created
+score-breakdown arithmetic, small-corpus fallback), daily-plan scoring
+order/breakdown/reasons, overload + WIP warnings, empty plan and
+approval-queue summary, planner creating pending-only proposals (and no auto-created
 tasks), the approve/reject flow including double-decision conflicts,
 the demo UI route, demo seeding counts/idempotence, input validation
 (blank titles, bad due dates, blank search), 404s, and security

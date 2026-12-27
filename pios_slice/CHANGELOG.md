@@ -4,6 +4,40 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Daily plan: priority scoring, overload warnings, approval summary
+
+- **Commit:** recorded after push.
+- **What:** `GET /plan/today` ranks open tasks with a transparent,
+  explainable priority score — due-date proximity (overdue 60+,
+  due today 55, tomorrow 45, decaying with distance, undated 8) +
+  status (`doing` 20, `todo` 10) + published tag weights in
+  `app/planner.py` (`urgent` 30, `deadline` 25, `important` 20,
+  `interview` 18, `career`/`job`/`exam` 15, capped at 30). Every
+  ranked task carries its bucket, score breakdown, and plain-language
+  reasons. Conflict detection warns on overdue tasks, overload
+  (overdue + due-today above `capacity`, default 5), and WIP
+  (more than 3 tasks `doing` at once). Response includes open-task
+  summary counts and an approval-queue summary (pending/approved/
+  rejected/total, oldest pending). Tasks gained real tags (schema +
+  migration for existing databases, API, search text, UI input);
+  demo seed tasks now carry tags and relative due dates so Today's
+  plan demos meaningfully whenever seeded. Demo UI gained a
+  "Today's plan" card. `?date=`/`?capacity=`/`?limit=` parameters.
+- **Why:** A task list does not answer "what first today?". An
+  auditable rule-based ranking does — offline, ₹0, no keys — and
+  surfaces overload before the day does.
+- **Honest label:** rule-based scoring with fixed published weights,
+  **not an LLM** and not learned from behaviour. Read-only: the daily
+  plan creates, moves, and executes nothing; proposals still wait for
+  human approval, and execution remains roadmap.
+- **Tests/CI:** 19 pytest tests passed locally (15 existing + daily-plan
+  scoring order/breakdown/reasons, overload/WIP warnings with capacity
+  and limit behaviour, empty plan + approval summary, tag-cap/closed/
+  status score units). Existing-database tag migration verified
+  manually against a pre-tags SQLite file. CI recorded after push.
+- **Next:** Transformer embeddings behind `rank()`; demo GIF; live-demo
+  hosting decision.
+
 ## 2026-12-27 — Local LSA embeddings blended into search
 
 - **Commit:** recorded after push.
