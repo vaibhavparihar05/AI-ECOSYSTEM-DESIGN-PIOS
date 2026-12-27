@@ -34,7 +34,8 @@ this slice proves the core loop — remember → search → plan → human
 approves — as small, tested, runnable software: layered FastAPI,
 SQLite storage, ranking search, an approval gate, Docker, pytest and
 CI. It is deliberately honest about its limits (rule-based planner,
-hybrid lexical search, no connectors yet) and documents every update in
+hybrid lexical + local LSA-embedding search, no connectors yet) and
+documents every update in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What it does
@@ -42,14 +43,24 @@ hybrid lexical search, no connectors yet) and documents every update in
 - **Memory:** create/list/delete notes (with tags) and tasks
   (`todo → doing → done / dropped`, optional due date).
 - **Search:** `GET /search?q=...` ranks notes + tasks with pure-Python
-  **hybrid lexical search**: word TF-IDF/cosine (65%) plus character
-  3-5-gram TF-IDF/cosine (35%), so partial/morphological matches rank
-  too — `springboot` finds "Spring Boot", `applying` finds "apply".
-  Each hit includes the combined `score` plus a `word_score` /
-  `char_score` breakdown. No API keys, no network calls. This is still
-  lexical, not semantic: true embeddings (sentence-transformers or
-  ChromaDB, as in the PIOS v0.2 prototype) remain roadmap, behind the
-  same small `rank()` interface.
+  **hybrid lexical search plus local LSA embeddings**. The lexical part
+  is word TF-IDF/cosine (65%) plus character 3-5-gram TF-IDF/cosine
+  (35%), so partial/morphological matches rank too — `springboot`
+  finds "Spring Boot", `applying` finds "apply". On top of that, a
+  truncated SVD of the TF-IDF matrix (latent semantic analysis, pure
+  standard library, learned from your own corpus at query time) adds an
+  embedding cosine: final score = 70% lexical + 30% embedding, so
+  terms that co-occur in your notes can match without sharing a token
+  (e.g. "automobile" finding a note that only says "car"). Each hit
+  includes the combined `score` plus a `word_score` / `char_score` /
+  `embedding_score` breakdown. No API keys, no downloads, no network
+  calls. Honest label: these are **local LSA embeddings, not
+  transformer embeddings** — there is no pretrained model, so the
+  latent space only knows synonyms your own corpus demonstrates, and
+  below 4 documents it falls back to lexical ranking alone. A
+  transformer model (sentence-transformers or ChromaDB, as in the PIOS
+  v0.2 prototype) remains roadmap, behind the same small `rank()`
+  interface.
 - **Planner:** `POST /plan` with a goal returns proposed next actions.
   It is **rule-based, honestly labelled — not an LLM**. It combines
   keyword rules with related items found in your own memory.
@@ -70,13 +81,15 @@ this slice proves the core loop — remember → search → plan → human
 approves — as small, tested, runnable software: layered FastAPI,
 SQLite storage, ranking search, an approval gate, Docker, pytest and
 CI. It is deliberately honest about its limits (rule-based planner,
-hybrid lexical search, no connectors yet) and documents every update in
+hybrid lexical + local LSA-embedding search, no connectors yet) and
+documents every update in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What it does not do (yet)
 
 - No email/calendar/GitHub connectors — see Privacy below.
-- No LLM planning, no embeddings. Roadmap, see below. The UI is a
+- No LLM planning, no transformer embeddings (search embeddings are
+  local LSA only). Roadmap, see below. The UI is a
   minimal demo page, not a polished product frontend.
 - No auth/multi-user: it is a single-user local demo. Do not expose it
   to the internet as-is.
@@ -87,7 +100,7 @@ hybrid lexical search, no connectors yet) and documents every update in
 flowchart LR
     U[You] -->|notes / tasks| API[FastAPI app]
     API --> DB[(SQLite<br/>local file)]
-    API --> S[Hybrid lexical search]
+    API --> S[Hybrid lexical + local LSA search]
     API --> P[Rule-based planner]
     P -->|proposals| A{Approval queue<br/>pending}
     A -->|approve / reject| U
@@ -185,7 +198,8 @@ pytest -q
 ```
 
 Covers note/task CRUD and delete, status pipeline + filtering, search
-ranking, planner creating pending-only proposals (and no auto-created
+ranking (hybrid lexical, LSA synonym matching from co-occurrence,
+score-breakdown arithmetic, small-corpus fallback), planner creating pending-only proposals (and no auto-created
 tasks), the approve/reject flow including double-decision conflicts,
 the demo UI route, demo seeding counts/idempotence, input validation
 (blank titles, bad due dates, blank search), 404s, and security
@@ -205,8 +219,10 @@ headers.
 
 ## Roadmap
 
-1. Embeddings-backed search behind the existing `rank()` interface
-   (current search is hybrid lexical: word + character n-gram TF-IDF).
+1. Transformer embeddings behind the existing `rank()` interface
+   (current search is hybrid lexical + local LSA embeddings learned
+   from the user's own corpus; a pretrained model would know synonyms
+   the corpus has never shown it).
 2. Optional LLM planner (local Ollama first) behind the same approval gate.
 3. Richer UI over this API (current page is a minimal demo) and a
    short demo GIF; screenshots already live in `docs/screenshots/`.

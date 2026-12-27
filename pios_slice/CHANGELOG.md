@@ -4,6 +4,36 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Local LSA embeddings blended into search
+
+- **Commit:** recorded after push.
+- **What:** `app/search.py` now blends a local embedding signal into the
+  hybrid lexical ranker behind the same `rank()` interface. The word
+  TF-IDF matrix is factorised with a truncated SVD (pure standard
+  library: power iteration with deflation on the document Gram matrix,
+  ~n/3 latent dimensions, capped at 16), documents and the folded-in
+  query are compared by latent cosine, and the final score is
+  70% hybrid lexical + 30% embedding. Hits carry an additive
+  `embedding_score` breakdown field (API + UI updated). Embedding-only
+  hits must clear a 0.20 latent-similarity bar; corpora below 4
+  documents (or queries with no in-vocabulary term) fall back to
+  lexical ranking alone. README relabelled honestly throughout.
+- **Why:** Exact/partial-token search cannot connect synonyms.
+  Co-occurrence in the user's own notes can: "automobile" now ranks a
+  note that only says "car" once both appear in shared contexts —
+  offline, ₹0, no keys, no downloads, Docker image unchanged (no new
+  dependencies).
+- **Honest label:** these are **local LSA embeddings, not transformer
+  embeddings**. No pretrained model; the latent space only knows
+  synonyms the corpus itself demonstrates. Transformer embeddings
+  remain roadmap.
+- **Tests/CI:** 15 pytest tests passed locally (12 existing + LSA
+  synonym matching from co-occurrence with breakdown arithmetic,
+  small/empty-corpus lexical fallback, API embedding breakdown).
+  CI result recorded after push.
+- **Next:** Transformer embeddings behind `rank()`; demo GIF; live-demo
+  hosting decision.
+
 ## 2026-12-25 — Hybrid lexical search (word + character n-grams)
 
 - **Commit:** [`3d4de5e`](https://github.com/vaibhavparihar05/AI-ECOSYSTEM-DESIGN-PIOS/commit/3d4de5ef3a34a9a073063a77774a99cc9278f060)

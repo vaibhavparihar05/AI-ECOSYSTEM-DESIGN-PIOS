@@ -185,3 +185,80 @@ def test_health_and_security_headers(client):
     assert res.status_code == 200
     assert res.headers["x-content-type-options"] == "nosniff"
     assert res.headers["x-frame-options"] == "DENY"
+
+
+def _synonym_corpus():
+    raw = [
+        ("Car service", "car engine oil change garage mechanic"),
+        ("Automobile service", "automobile engine oil change garage mechanic"),
+        ("Car road trip", "car drive road fuel highway journey"),
+        ("Automobile road trip", "automobile drive road fuel highway journey"),
+        ("Car insurance", "car insurance policy premium vehicle cover"),
+        ("Automobile insurance", "automobile insurance policy premium vehicle cover"),
+        ("Cooking", "rice dal recipe kitchen spices cooking"),
+        ("Java prep", "spring boot java interview security"),
+        ("Groceries", "milk bread eggs market shopping list"),
+        ("Music", "guitar practice chords songs rhythm"),
+        ("Fitness", "running morning exercise health strength"),
+        ("Travel train", "train ticket station journey platform"),
+    ]
+    return [{"kind": "note", "id": i + 1, "title": t, "text": x}
+            for i, (t, x) in enumerate(raw)]
+
+
+def test_lsa_embeddings_match_synonyms_from_cooccurrence():
+    from app.search import rank
+
+    hits = rank("automobile", _synonym_corpus())
+    titles = [h["title"] for h in hits]
+    # Exact-token documents rank first...
+    assert titles[0].startswith("Automobile")
+    # ...but "Car service" shares no token with the query and still ranks,
+    # purely from LSA co-occurrence (car/automobile in shared contexts).
+    car_service = next(h for h in hits if h["title"] == "Car service")
+    assert car_service["word_score"] == 0
+    assert car_service["embedding_score"] > 0.2
+    assert car_service["score"] > 0
+    # Unrelated topics do not surface.
+    assert "Cooking" not in titles
+    assert "Java prep" not in titles
+    # Breakdown arithmetic: 0.70 * (0.65*word + 0.35*char) + 0.30*embedding.
+    for h in hits:
+        expected = (0.70 * (0.65 * h["word_score"] + 0.35 * h["char_score"])
+                    + 0.30 * h["embedding_score"])
+        assert abs(h["score"] - expected) < 0.001
+
+
+def test_lsa_fallback_on_small_and_empty_corpus():
+    from app.search import rank
+
+    docs = [
+        {"kind": "note", "id": 1, "title": "Java interview prep",
+         "text": "Spring Boot JWT security questions"},
+        {"kind": "note", "id": 2, "title": "Cooking",
+         "text": "rice and dal recipe"},
+        {"kind": "task", "id": 3, "title": "Revise Spring Boot",
+         "text": "security filter chain"},
+    ]
+    # Below 4 documents LSA stays off: lexical score alone, no crash.
+    hits = rank("spring boot security", docs)
+    assert hits
+    assert all(h["embedding_score"] == 0 for h in hits)
+    assert all(abs(h["score"] - (0.65 * h["word_score"]
+                                  + 0.35 * h["char_score"])) < 0.001
+               for h in hits)
+    # Degenerate corpora / unseen query terms fall back cleanly.
+    assert rank("spring", docs[:1])[0]["embedding_score"] == 0
+    assert rank("spring", []) == []
+    assert rank("zzzzqqqq", _synonym_corpus()) == []
+    assert rank("", _synonym_corpus()) == []
+
+
+def test_search_api_exposes_embedding_breakdown(client):
+    for doc in _synonym_corpus():
+        client.post("/notes", json={"title": doc["title"], "body": doc["text"]})
+    hits = client.get("/search", params={"q": "automobile"}).json()
+    assert hits
+    assert all("embedding_score" in h for h in hits)
+    assert any(h["title"] == "Car service" and h["word_score"] == 0
+               and h["embedding_score"] > 0.2 for h in hits)

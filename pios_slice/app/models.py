@@ -72,9 +72,11 @@ class SearchHit(BaseModel):
     title: str
     snippet: str
     score: float
-    # Additive hybrid-search breakdown (word TF-IDF + character n-grams).
+    # Additive search breakdown (word TF-IDF + character n-grams +
+    # local LSA embedding cosine; embedding is 0 on a tiny corpus).
     word_score: float = 0.0
     char_score: float = 0.0
+    embedding_score: float = 0.0
 
 
 class PlanRequest(BaseModel):
