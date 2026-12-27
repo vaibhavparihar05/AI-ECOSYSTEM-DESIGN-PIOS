@@ -88,7 +88,16 @@ CI runs the same tests on GitHub Actions for every push touching
     partial minutes stay reported separately, completion rate
     stays `null` when nothing has ended, and focus actions must
     not change the linked task's status.
-12. **README stays current:** if behaviour, endpoints, or run steps change,
+12. **Habit streaks stay strict and check-in-only:** one check-in
+    per habit per calendar date (duplicate = 409, never
+    double-counted), a missed day breaks the day streak — no
+    skip/freeze days may be added silently. The only grace is
+    today-not-yet-checked (flagged at risk) and the current week
+    not breaking a week streak before it ends. Nothing may be
+    inferred from tasks/focus sessions, no reminder/notification
+    without a consent-gated channel, archived habits refuse
+    check-ins, and weekly completion stays capped at 100%.
+13. **README stays current:** if behaviour, endpoints, or run steps change,
    update `README.md` in the same commit.
 
 ## Roadmap order

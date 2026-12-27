@@ -4,6 +4,64 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Habit tracking: check-ins, streaks, weekly completion
+
+- **Commit:** recorded after push.
+- **What:** New `habits` + `habit_checkins` tables (created in
+  place on older databases; UNIQUE habit+date so a check-in can
+  never double-count) and endpoints in new `app/habits.py` +
+  routes: `POST /habits` (`target_per_week` 1–7, default 7 =
+  daily), `GET /habits` (`?date=` as-of stats,
+  `?include_archived=`) with a summary (active, checked today,
+  streaks at risk, weekly targets met, average weekly completion
+  — `null` when no active habits), `GET/PATCH/DELETE
+  /habits/{id}` (archive keeps history and refuses check-ins;
+  delete hard-deletes habit + check-ins),
+  `POST/GET /habits/{id}/checkins` and
+  `DELETE /habits/{id}/checkins/{date}` (undo). Each habit
+  reports checked-today, current/longest day streaks,
+  current/longest week streaks (Monday–Sunday weeks meeting the
+  target), this/last week check-ins vs target with completion
+  capped at 100%, last-7-days, last-28-days vs 4× target, and
+  totals. Demo UI gained a Habits card: add-habit form with
+  target selector, per-habit streak/weekly line, last-7-days
+  dots, weekly progress bar, check-in/undo-today and archive
+  buttons, summary line; the UI sends its local date. Demo seed
+  now adds 2 labelled habits with relative check-in offsets
+  (DSA streak at risk today, morning walk 3/week).
+- **Why:** Tasks and focus sessions cover one-off work and
+  sitting down to do it; nothing covered the repeated daily
+  behaviours (DSA practice, walks, revision) that actually
+  compound. Streaks + a weekly target make consistency visible
+  without gamifying it into fiction.
+- **Honest label:** only days the user checks in count — nothing
+  is inferred from tasks or focus sessions, and **no
+  reminder/notification is sent**. Streaks are strict: **a
+  missed day breaks the day streak, no skip/freeze days**; the
+  only grace is today-not-yet-checked (streak through yesterday
+  stands, flagged `streak_at_risk`) and the current week not
+  breaking a week streak before it ends. Backfilling past days
+  is allowed (the user is the source of truth for their habits);
+  more than one day in the future is a 422 (one day covers
+  timezones ahead of UTC). Weekly completion caps at 100% —
+  extra check-ins show in the count, not as >100%. Habits are
+  not yet in export/import — roadmap, stated in README.
+- **Tests/CI:** 56 pytest tests passed locally (50 existing + 6
+  new: CRUD/check-in/duplicate-409/future-422/undo/validation,
+  today-grace streak at risk vs broken after a missed day +
+  longest streak + last-7-days, weekly completion/week-streak
+  grace/cap + last-28-days + as-of date excluding later
+  check-ins, archive refusing check-ins with history kept +
+  summary, empty summary null average + UI markers, pre-habit
+  database gaining both tables). Seed smoke-tested (5 notes /
+  5 tasks / 2 habits, DSA streak 4 at risk). JS syntax checked
+  with `node --check`; zero external assets preserved. CI
+  recorded after push. Screenshots not regenerated (new UI
+  card); fold into the next screenshot refresh.
+- **Next:** Habits + focus sessions in export/import;
+  transformer embeddings behind `rank()`; demo GIF; live-demo
+  hosting decision.
+
 ## 2026-12-27 — Focus sessions: Pomodoro-style timer records and stats
 
 - **Commit:** recorded after push.

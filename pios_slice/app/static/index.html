@@ -111,6 +111,11 @@
   .graph-node:focus-visible circle,.graph-node:focus-visible rect{stroke:var(--accent-3);stroke-width:3}
   .graph-dim{opacity:.15}
   .graph-detail{margin-top:.7rem}
+  /* Habits */
+  .habit-dots{display:flex;gap:.35rem;margin-top:.45rem}
+  .habit-dots .dot{width:16px;height:16px;border-radius:50%;border:1.5px solid var(--border);background:transparent}
+  .habit-dots .dot.on{background:linear-gradient(135deg,#16a34a,#0f766e);border-color:transparent}
+  .habit-dots .dot.today{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--accent-3)}
   /* Focus timer */
   .focus-clock{font-size:3rem;font-weight:800;letter-spacing:-.03em;line-height:1.1;text-align:center;
     font-variant-numeric:tabular-nums;margin:.4rem 0}
@@ -247,6 +252,30 @@
         </div>
       </div>
       <p class="meta focus-stats" id="focus-stats" aria-live="polite"></p>
+    </section>
+
+
+    <section class="card wide">
+      <div class="row"><h2><span class="ic teal" aria-hidden="true">↟</span>Habits</h2>
+      <button type="button" class="secondary" id="refresh-habits">Refresh</button></div>
+      <p class="hint">Daily check-ins with honest streaks: a missed day breaks the day streak (no skip days) — the only grace is today not yet checked, flagged at risk. Weekly completion is check-ins against your target. Nothing is inferred and no reminder is sent.</p>
+      <form id="habit-form">
+        <label for="habit-name">New habit</label>
+        <input id="habit-name" required maxlength="200" placeholder="DSA practice">
+        <label for="habit-target">Target per week</label>
+        <select id="habit-target">
+          <option value="7" selected>Every day (7/week)</option>
+          <option value="6">6/week</option>
+          <option value="5">5/week</option>
+          <option value="4">4/week</option>
+          <option value="3">3/week</option>
+          <option value="2">2/week</option>
+          <option value="1">1/week</option>
+        </select>
+        <button type="submit">Add habit</button>
+      </form>
+      <ul id="habits-list" aria-live="polite"></ul>
+      <p class="meta" id="habits-summary"></p>
     </section>
 
     <section class="card wide">
@@ -872,6 +901,97 @@ async function loadMemory(){
 }
 document.getElementById("refresh-memory").addEventListener("click", loadMemory);
 
+function localToday(){
+  const d = new Date();
+  const pad = n => String(n).padStart(2,"0");
+  return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+}
+async function loadHabits(){
+  const listEl = document.getElementById("habits-list");
+  try{
+    const today = localToday();
+    const data = await api("/habits?date="+today);
+    listEl.replaceChildren();
+    if(!data.habits.length) listEl.appendChild(emptyState("No habits yet. Add one above or run the demo seed."));
+    data.habits.forEach(h=>{
+      const meta = h.current_streak_days+"-day streak"+
+        (h.streak_at_risk ? " (at risk — check in today)" : "")+
+        " · longest "+h.longest_streak_days+
+        " · this week "+h.this_week.checkins+"/"+h.this_week.target+
+        " ("+Math.round(h.this_week.completion_rate*100)+"%)"+
+        " · "+h.current_streak_weeks+"-week streak";
+      const li = card(h.name, meta);
+      const dots = el("div","habit-dots");
+      dots.setAttribute("role","img");
+      dots.setAttribute("aria-label","Last 7 days: "+
+        h.last_7_days.map(d=>d.date+(d.checked?" checked":" not checked")).join(", "));
+      h.last_7_days.forEach(d=>{
+        const dot = el("span","dot"+(d.checked?" on":"")+(d.date===today?" today":""));
+        dot.title = d.date+(d.checked?" — checked":" — not checked");
+        dots.appendChild(dot);
+      });
+      li.appendChild(dots);
+      const bar = el("div","bar");
+      const fill = document.createElement("div");
+      fill.style.width = Math.round(h.this_week.completion_rate*100)+"%";
+      bar.appendChild(fill);
+      li.appendChild(bar);
+      const actions = el("div","actions");
+      const toggle = el("button", h.checked_today ? "secondary" : "approve",
+        h.checked_today ? "Undo today" : "Check in today");
+      toggle.type = "button";
+      toggle.addEventListener("click", async ()=>{
+        try{
+          if(h.checked_today){
+            await api("/habits/"+h.id+"/checkins/"+today,{method:"DELETE"});
+            setStatus("Check-in removed for "+h.name+".");
+          }else{
+            await api("/habits/"+h.id+"/checkins",{method:"POST",
+              body:JSON.stringify({checkin_date:today})});
+            setStatus("Checked in: "+h.name+".");
+          }
+          loadHabits();
+        }catch(err){ setStatus(String(err)); }
+      });
+      actions.appendChild(toggle);
+      const archive = el("button","secondary","Archive");
+      archive.type = "button";
+      archive.addEventListener("click", async ()=>{
+        try{
+          await api("/habits/"+h.id,{method:"PATCH",
+            body:JSON.stringify({archived:true})});
+          setStatus("Archived "+h.name+" — history kept.");
+          loadHabits();
+        }catch(err){ setStatus(String(err)); }
+      });
+      actions.appendChild(archive);
+      li.appendChild(actions);
+      listEl.appendChild(li);
+    });
+    const sm = data.summary;
+    document.getElementById("habits-summary").textContent =
+      sm.active_habits+" active habit(s) · "+sm.checked_today+" checked today"+
+      (sm.streaks_at_risk ? " · "+sm.streaks_at_risk+" streak(s) at risk" : "")+
+      " · "+sm.weekly_targets_met+" weekly target(s) met"+
+      (sm.average_weekly_completion_rate===null ? "" :
+        " · average weekly completion "+Math.round(sm.average_weekly_completion_rate*100)+"%");
+  }catch(err){ setStatus(String(err)); }
+}
+document.getElementById("refresh-habits").addEventListener("click", loadHabits);
+document.getElementById("habit-form").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const name = document.getElementById("habit-name").value.trim();
+  const target = Number(document.getElementById("habit-target").value);
+  try{
+    await api("/habits",{method:"POST",
+      body:JSON.stringify({name:name,target_per_week:target})});
+    document.getElementById("habit-name").value = "";
+    setStatus("Habit added: "+name+".");
+    loadHabits();
+  }catch(err){ setStatus(String(err)); }
+});
+
+
 async function readImportFile(){
   const input = document.getElementById("import-file");
   if(!input.files || !input.files.length) throw new Error("Choose an export file first.");
@@ -915,6 +1035,7 @@ loadApprovals();
 loadToday();
 loadReminders();
 loadFocus();
+loadHabits();
 loadWeekly();
 loadGraph();
 </script>

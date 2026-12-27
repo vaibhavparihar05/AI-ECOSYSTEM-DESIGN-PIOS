@@ -159,7 +159,7 @@ def test_seed_demo_creates_expected_counts(tmp_path):
 
     store = Store(str(tmp_path / "seed.db"))
     result = seed_demo.seed(store)
-    assert result == {"seeded": True, "notes": 5, "tasks": 5}
+    assert result == {"seeded": True, "notes": 5, "tasks": 5, "habits": 2}
     assert len(store.list_notes()) == 5
     assert len(store.list_tasks()) == 5
     assert all(n["title"].startswith("Demo:") for n in store.list_notes())
@@ -1390,3 +1390,227 @@ def test_focus_table_created_on_pre_focus_database(tmp_path):
     assert session["status"] == "running"
     ended = store.end_focus(session["id"], "completed")
     assert ended["status"] == "completed"
+
+
+# -- habits ---------------------------------------------------------------
+# Reference week for seeded habit tests: Mon 2026-12-21 .. Sun 27,
+# "today" = Sunday 2026-12-27 unless stated. Check-ins are seeded
+# through the store so past dates are exact; the API is exercised
+# for CRUD/check-in/undo and the ?date= as-of stats.
+
+def _seed_habit(tmp_path, name="DSA practice", target=7, offsets=(),
+                reference=None):
+    from datetime import date, timedelta
+    store = Store(str(tmp_path / "habits.db"))
+    habit = store.add_habit(name, "", target)
+    ref = reference or date(2026, 12, 27)  # a Sunday
+    for offset in offsets:
+        store.add_checkin(habit["id"],
+                          (ref - timedelta(days=offset)).isoformat())
+    return store, habit, ref
+
+
+def test_habit_crud_checkin_undo_and_validation(client):
+    r = client.post("/habits", json={"name": "  DSA practice ",
+                                     "target_per_week": 5})
+    assert r.status_code == 201
+    habit = r.json()
+    assert habit["name"] == "DSA practice"  # trimmed
+    assert habit["checked_today"] is False
+    assert habit["current_streak_days"] == 0
+    assert habit["this_week"]["completion_rate"] == 0
+
+    assert client.post("/habits", json={"name": "  "}).status_code == 422
+    assert client.post("/habits", json={"name": "x",
+                                        "target_per_week": 8}).status_code == 422
+    assert client.post("/habits", json={"name": "x",
+                                        "target_per_week": 0}).status_code == 422
+
+    # Check in (explicit past date = backfill, allowed), duplicate
+    # is a 409 and never double-counts.
+    r = client.post(f"/habits/{habit['id']}/checkins",
+                    json={"checkin_date": "2026-12-20", "note": "2 problems"})
+    assert r.status_code == 201
+    assert r.json()["note"] == "2 problems"
+    assert client.post(f"/habits/{habit['id']}/checkins",
+                       json={"checkin_date": "2026-12-20"}).status_code == 409
+    checkins = client.get(f"/habits/{habit['id']}/checkins").json()
+    assert len(checkins) == 1
+
+    # Far-future check-ins are refused; unknown habit 404s.
+    assert client.post(f"/habits/{habit['id']}/checkins",
+                       json={"checkin_date": "2999-01-01"}).status_code == 422
+    assert client.post("/habits/9999/checkins", json={}).status_code == 404
+    assert client.get("/habits/9999").status_code == 404
+
+    # Rename/retarget, then undo the check-in, then delete.
+    r = client.patch(f"/habits/{habit['id']}",
+                     json={"name": "DSA daily", "target_per_week": 7})
+    assert r.json()["name"] == "DSA daily"
+    assert r.json()["target_per_week"] == 7
+    assert client.delete(
+        f"/habits/{habit['id']}/checkins/2026-12-20").status_code == 204
+    assert client.delete(
+        f"/habits/{habit['id']}/checkins/2026-12-20").status_code == 404
+    assert client.get(f"/habits/{habit['id']}/checkins").json() == []
+    assert client.delete(f"/habits/{habit['id']}").status_code == 204
+    assert client.get(f"/habits/{habit['id']}").status_code == 404
+    assert client.get("/habits").json()["habits"] == []
+
+
+def test_habit_streak_grace_at_risk_and_broken(tmp_path):
+    # Checked Thu/Fri/Sat, today (Sun 27th) pending: streak 3 via
+    # the today-grace, flagged at risk. Checking today extends it.
+    store, habit, ref = _seed_habit(tmp_path, offsets=[1, 2, 3])
+    with TestClient(create_app(store)) as c:
+        view = c.get(f"/habits/{habit['id']}",
+                     params={"date": "2026-12-27"}).json()
+        assert view["checked_today"] is False
+        assert view["current_streak_days"] == 3
+        assert view["streak_at_risk"] is True
+        assert view["longest_streak_days"] == 3
+        assert view["last_checkin_date"] == "2026-12-26"
+        assert [d["checked"] for d in view["last_7_days"]] == \
+            [False, False, False, True, True, True, False]
+
+        # As of Monday 28th with Sunday missed: streak broken (no
+        # skip-day grace), longest preserved.
+        view = c.get(f"/habits/{habit['id']}",
+                     params={"date": "2026-12-28"}).json()
+        assert view["current_streak_days"] == 0
+        assert view["streak_at_risk"] is False
+        assert view["longest_streak_days"] == 3
+
+    # Checked today: streak includes today, not at risk. A gap
+    # earlier caps the current streak but not the longest.
+    store, habit, ref = _seed_habit(
+        tmp_path, offsets=[0, 1, 3, 4, 5, 6, 7])
+    with TestClient(create_app(store)) as c:
+        view = c.get(f"/habits/{habit['id']}",
+                     params={"date": "2026-12-27"}).json()
+        assert view["checked_today"] is True
+        assert view["current_streak_days"] == 2
+        assert view["streak_at_risk"] is False
+        assert view["longest_streak_days"] == 5
+        assert view["total_checkins"] == 7
+
+
+def test_habit_weekly_completion_and_week_streaks(tmp_path):
+    # Target 3/week. Weeks (Mon starts): Dec 7: 3 check-ins (met),
+    # Dec 14: 3 (met), Dec 21 (current, ref Sun 27): 2 so far.
+    # Offsets from Sun 27: current week 1,3; last week 8,10,12;
+    # week before 15,17,19; plus an extra current-week check-in
+    # would meet it — first assert the in-progress grace.
+    store, habit, ref = _seed_habit(
+        tmp_path, name="Morning walk", target=3,
+        offsets=[1, 3, 8, 10, 12, 15, 17, 19])
+    with TestClient(create_app(store)) as c:
+        view = c.get(f"/habits/{habit['id']}",
+                     params={"date": "2026-12-27"}).json()
+        assert view["this_week"] == {
+            "week_start": "2026-12-21", "week_end": "2026-12-27",
+            "checkins": 2, "target": 3,
+            "completion_rate": round(2 / 3, 3), "target_met": False}
+        assert view["last_week"]["checkins"] == 3
+        assert view["last_week"]["completion_rate"] == 1.0
+        assert view["last_week"]["target_met"] is True
+        # Current week unmet but in progress: week streak stands
+        # at 2 through last week; longest also 2.
+        assert view["current_streak_weeks"] == 2
+        assert view["longest_streak_weeks"] == 2
+        # Last 28 days: 8 check-ins vs expected 12.
+        assert view["last_28_days"] == {
+            "checkins": 8, "expected": 12,
+            "completion_rate": round(8 / 12, 3)}
+
+        # One more current-week check-in (backfilled) meets the
+        # target and extends the week streak to 3; rate caps at 1.
+        store.add_checkin(habit["id"], "2026-12-27")
+        store.add_checkin(habit["id"], "2026-12-22")
+        view = c.get(f"/habits/{habit['id']}",
+                     params={"date": "2026-12-27"}).json()
+        assert view["this_week"]["checkins"] == 4
+        assert view["this_week"]["completion_rate"] == 1.0  # capped
+        assert view["current_streak_weeks"] == 3
+        assert view["longest_streak_weeks"] == 3
+
+        # As of an earlier date, later check-ins never count.
+        view = c.get(f"/habits/{habit['id']}",
+                     params={"date": "2026-12-20"}).json()
+        assert view["total_checkins"] == 6
+        assert view["this_week"]["week_start"] == "2026-12-14"
+        assert view["this_week"]["checkins"] == 3
+
+
+def test_habit_archive_refuses_checkins_and_summary(tmp_path):
+    store, habit, ref = _seed_habit(tmp_path, offsets=[0, 1])
+    other = store.add_habit("Reading", "", 7)
+    with TestClient(create_app(store)) as c:
+        data = c.get("/habits", params={"date": "2026-12-27"}).json()
+        assert data["date"] == "2026-12-27"
+        assert data["summary"]["active_habits"] == 2
+        assert data["summary"]["checked_today"] == 1
+        assert data["summary"]["streaks_at_risk"] == 0
+        assert data["summary"]["longest_current_streak_days"] == 2
+        assert "missed day breaks" in data["note"]
+
+        # Archive: hidden by default, check-ins refused (409),
+        # history kept; unarchive restores check-ins.
+        r = c.patch(f"/habits/{habit['id']}", json={"archived": True})
+        assert r.json()["archived"] is True
+        assert r.json()["archived_at"] is not None
+        assert [h["id"] for h in
+                c.get("/habits").json()["habits"]] == [other["id"]]
+        included = c.get("/habits",
+                         params={"include_archived": "true"}).json()
+        assert len(included["habits"]) == 2
+        assert included["summary"]["active_habits"] == 1
+        assert c.post(f"/habits/{habit['id']}/checkins",
+                      json={"checkin_date": "2026-12-25"}).status_code == 409
+        assert len(c.get(f"/habits/{habit['id']}/checkins").json()) == 2
+        r = c.patch(f"/habits/{habit['id']}", json={"archived": False})
+        assert r.json()["archived"] is False
+        assert r.json()["archived_at"] is None
+        assert c.post(f"/habits/{habit['id']}/checkins",
+                      json={"checkin_date": "2026-12-25"}).status_code == 201
+
+
+def test_habits_empty_summary_and_ui(client):
+    data = client.get("/habits").json()
+    assert data["habits"] == []
+    assert data["summary"]["active_habits"] == 0
+    # Null, not a fabricated 0%, when nothing to average.
+    assert data["summary"]["average_weekly_completion_rate"] is None
+    assert data["summary"]["longest_current_streak_days"] == 0
+
+    html = client.get("/").text
+    for marker in ("Habits", 'id="habit-form"', 'id="habit-name"',
+                   'id="habit-target"', 'id="habits-list"',
+                   'id="habits-summary"', 'id="refresh-habits"',
+                   "Check in today", "at risk"):
+        assert marker in html
+
+
+def test_habit_tables_created_on_pre_habit_database(tmp_path):
+    # A database from before habits existed gains both tables in
+    # place; existing rows survive and check-ins work.
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', "
+        "tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO notes(title, body, tags, created_at) "
+        "VALUES ('old note', '', '[]', '2026-12-20T09:00:00+00:00')")
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert [n["title"] for n in store.list_notes()] == ["old note"]
+    habit = store.add_habit("After upgrade", "", 7)
+    assert store.add_checkin(habit["id"], "2026-12-27") is not None
+    assert store.add_checkin(habit["id"], "2026-12-27") is None
+    assert store.delete_habit(habit["id"]) is True
+    assert store.list_checkins(habit["id"]) == []

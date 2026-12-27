@@ -5,22 +5,25 @@ notes/tasks memory, hybrid lexical + local LSA-embedding search,
 rule-based planner whose proposals
 wait for human approval, recurring tasks + reminders, weekly
 review, knowledge graph over notes/tasks/tags, Pomodoro-style
-focus sessions, JSON export/import for backup/portability. No
+focus sessions, habit tracking with check-ins/streaks, JSON
+export/import for backup/portability. No
 external calls, no connectors, no execution, no notifications
 sent, no background timers.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import focus, graph, planner, portability, recurrence, review
+from . import focus, graph, habits, planner, portability, recurrence, review
 from .models import (
-    ApprovalOut, DailyPlanResponse, ExportPayload, FocusSessionOut,
-    FocusStart, FocusStatsResponse, GraphResponse,
+    ApprovalOut, CheckinCreate, CheckinOut, DailyPlanResponse,
+    ExportPayload, FocusSessionOut,
+    FocusStart, FocusStatsResponse, GraphResponse, HabitCreate,
+    HabitOut, HabitUpdate, HabitsResponse,
     ImportPayload,
     ImportResult, NoteCreate, NoteOut, PlanRequest, PlanResponse,
     RemindersResponse, SearchHit, TaskCreate, TaskOut, TaskStatus,
@@ -277,6 +280,107 @@ def create_app(store: Store | None = None) -> FastAPI:
         minutes. Read-only, from recorded sessions only."""
         return focus.focus_stats(db().list_focus_sessions(),
                                  reference=stats_date)
+
+
+    # -- habits ----------------------------------------------------------
+    def _habit_view(habit: dict, reference: date | None) -> dict:
+        dates = db().checkin_dates_by_habit().get(habit["id"], [])
+        return habits.habit_view(habit, dates, reference=reference)
+
+    @app.post("/habits", response_model=HabitOut, status_code=201)
+    def create_habit(payload: HabitCreate) -> dict:
+        """Create a habit (target_per_week 1-7, default 7 = daily)."""
+        habit = db().add_habit(payload.name, payload.description,
+                               payload.target_per_week)
+        return _habit_view(habit, None)
+
+    @app.get("/habits", response_model=HabitsResponse)
+    def list_habits(
+        habits_date: date | None = Query(default=None, alias="date"),
+        include_archived: bool = Query(default=False),
+    ) -> dict:
+        """Habits with streak/weekly stats as of ?date= (default
+        today UTC), plus a summary over active habits. Archived
+        habits are excluded unless ?include_archived=true."""
+        reference = habits_date or datetime.now(timezone.utc).date()
+        grouped = db().checkin_dates_by_habit()
+        views = [habits.habit_view(h, grouped.get(h["id"], []),
+                                   reference=reference)
+                 for h in db().list_habits(include_archived)]
+        return {"date": reference.isoformat(), "habits": views,
+                "summary": habits.habits_summary(views),
+                "note": habits.NOTE}
+
+    @app.get("/habits/{habit_id}", response_model=HabitOut)
+    def get_habit(habit_id: int,
+                  habits_date: date | None = Query(default=None,
+                                                   alias="date")) -> dict:
+        habit = db().get_habit(habit_id)
+        if habit is None:
+            raise HTTPException(404, "habit not found")
+        return _habit_view(habit, habits_date)
+
+    @app.patch("/habits/{habit_id}", response_model=HabitOut)
+    def update_habit(habit_id: int, payload: HabitUpdate) -> dict:
+        """Rename/retarget a habit, or archive/unarchive it.
+        Archiving keeps history and refuses new check-ins;
+        deleting (DELETE) removes the habit and its check-ins."""
+        habit = db().update_habit(
+            habit_id, name=payload.name,
+            description=payload.description,
+            target_per_week=payload.target_per_week,
+            archived=payload.archived)
+        if habit is None:
+            raise HTTPException(404, "habit not found")
+        return _habit_view(habit, None)
+
+    @app.delete("/habits/{habit_id}", status_code=204)
+    def delete_habit(habit_id: int) -> None:
+        if not db().delete_habit(habit_id):
+            raise HTTPException(404, "habit not found")
+
+    @app.post("/habits/{habit_id}/checkins",
+              response_model=CheckinOut, status_code=201)
+    def create_checkin(habit_id: int, payload: CheckinCreate) -> dict:
+        """Check in for a calendar date (default today UTC; the UI
+        sends its local date). Backfilling the past is allowed —
+        the user is the source of truth — but more than one day in
+        the future is a 422 (one day covers timezones ahead of
+        UTC). One check-in per habit per date: a duplicate is a
+        409, never double-counted. Archived habits refuse
+        check-ins with a 409."""
+        habit = db().get_habit(habit_id)
+        if habit is None:
+            raise HTTPException(404, "habit not found")
+        if habit["archived"]:
+            raise HTTPException(409, "habit is archived; unarchive "
+                                     "it before checking in")
+        today = datetime.now(timezone.utc).date()
+        checkin_date = payload.checkin_date or today
+        if checkin_date > today + timedelta(days=1):
+            raise HTTPException(422, "check-in date is in the future")
+        checkin = db().add_checkin(habit_id, checkin_date.isoformat(),
+                                   payload.note.strip())
+        if checkin is None:
+            raise HTTPException(409, "already checked in for "
+                                     f"{checkin_date.isoformat()}")
+        return checkin
+
+    @app.get("/habits/{habit_id}/checkins",
+             response_model=list[CheckinOut])
+    def list_checkins(habit_id: int) -> list[dict]:
+        if db().get_habit(habit_id) is None:
+            raise HTTPException(404, "habit not found")
+        return db().list_checkins(habit_id)
+
+    @app.delete("/habits/{habit_id}/checkins/{checkin_date}",
+                status_code=204)
+    def delete_checkin(habit_id: int, checkin_date: date) -> None:
+        """Undo a check-in (correcting a mistaken tap)."""
+        if db().get_habit(habit_id) is None:
+            raise HTTPException(404, "habit not found")
+        if not db().delete_checkin(habit_id, checkin_date.isoformat()):
+            raise HTTPException(404, "check-in not found")
 
     # -- export / import -------------------------------------------------
     @app.get("/export", response_model=ExportPayload)

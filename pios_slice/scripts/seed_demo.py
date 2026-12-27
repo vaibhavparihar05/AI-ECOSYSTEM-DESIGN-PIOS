@@ -63,8 +63,21 @@ DEMO_TASKS = [
 ]
 
 
+# (name, description, target/week, check-in offsets in days before
+# seeding) — relative offsets keep streaks meaningful whenever it
+# is seeded: DSA checked the last 4 days ending yesterday (streak
+# alive, today at risk), walk 3x/week style with gaps.
+DEMO_HABITS = [
+    ("Demo: DSA practice", "Two problems a day, interview prep.",
+     5, [1, 2, 3, 4, 6, 7, 8, 9, 11]),
+    ("Demo: morning walk", "30 minutes before work.",
+     3, [1, 3, 6, 8, 10, 13]),
+]
+
+
 def seed(store: Store, force: bool = False) -> dict:
-    """Insert demo notes/tasks. Skips if data exists unless force=True."""
+    """Insert demo notes/tasks/habits. Skips if data exists unless
+    force=True."""
     existing_notes = len(store.list_notes())
     existing_tasks = len(store.list_tasks())
     if (existing_notes or existing_tasks) and not force:
@@ -77,8 +90,14 @@ def seed(store: Store, force: bool = False) -> dict:
                     (date.today() + timedelta(days=due_in_days)).isoformat())
         store.add_task(title, detail, status, due_date, tags,
                        recurrence=recurrence)
+    for name, description, target, offsets in DEMO_HABITS:
+        habit = store.add_habit(name, description, target)
+        for offset in offsets:
+            day = date.today() - timedelta(days=offset)
+            store.add_checkin(habit["id"], day.isoformat(),
+                              note="demo check-in")
     return {"seeded": True, "notes": len(DEMO_NOTES),
-            "tasks": len(DEMO_TASKS)}
+            "tasks": len(DEMO_TASKS), "habits": len(DEMO_HABITS)}
 
 
 def main() -> None:
@@ -90,7 +109,8 @@ def main() -> None:
     result = seed(store, force=args.force)
     if result["seeded"]:
         print(f"Seeded demo data into {store.db_path}: "
-              f"{result['notes']} notes, {result['tasks']} tasks.")
+              f"{result['notes']} notes, {result['tasks']} tasks, "
+              f"{result['habits']} habits.")
     else:
         print(f"Database {store.db_path} already has "
               f"{result['notes']} notes and {result['tasks']} tasks; "

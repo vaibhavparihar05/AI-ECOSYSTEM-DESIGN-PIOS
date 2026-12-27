@@ -39,6 +39,23 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at TEXT NOT NULL,
     decided_at TEXT
 );
+CREATE TABLE IF NOT EXISTS habits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    target_per_week INTEGER NOT NULL DEFAULT 7,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    archived_at TEXT
+);
+CREATE TABLE IF NOT EXISTS habit_checkins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    habit_id INTEGER NOT NULL,
+    checkin_date TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(habit_id, checkin_date)
+);
 CREATE TABLE IF NOT EXISTS focus_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER,
@@ -347,6 +364,142 @@ class Store:
         )
         self._conn.commit()
         return self.get_focus(session_id) if cur.rowcount else None
+
+    # -- habits ----------------------------------------------------------
+    # Habits + daily check-ins (see app/habits.py for streak rules).
+    # One check-in per habit per calendar date (UNIQUE constraint);
+    # a duplicate check-in is refused, never double-counted.
+    # Archiving is the soft stop (history kept, check-ins refused);
+    # deleting a habit hard-deletes its check-ins with it.
+    def add_habit(self, name: str, description: str = "",
+                  target_per_week: int = 7,
+                  created_at: str | None = None) -> dict:
+        cur = self._conn.execute(
+            "INSERT INTO habits(name, description, target_per_week, "
+            "archived, created_at) VALUES (?,?,?,0,?)",
+            (name, description, target_per_week, created_at or _now()),
+        )
+        self._conn.commit()
+        return self.get_habit(cur.lastrowid)
+
+    def get_habit(self, habit_id: int) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM habits WHERE id=?", (habit_id,)).fetchone()
+        return self._habit(row) if row else None
+
+    def list_habits(self, include_archived: bool = False) -> list[dict]:
+        if include_archived:
+            rows = self._conn.execute(
+                "SELECT * FROM habits ORDER BY archived, id DESC").fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM habits WHERE archived=0 "
+                "ORDER BY id DESC").fetchall()
+        return [self._habit(r) for r in rows]
+
+    @staticmethod
+    def _habit(row: sqlite3.Row) -> dict:
+        habit = dict(row)
+        habit["archived"] = bool(habit.get("archived"))
+        return habit
+
+    def update_habit(self, habit_id: int, *,
+                     name: str | None = None,
+                     description: str | None = None,
+                     target_per_week: int | None = None,
+                     archived: bool | None = None) -> dict | None:
+        habit = self.get_habit(habit_id)
+        if habit is None:
+            return None
+        new_archived = habit["archived"] if archived is None else archived
+        # archived_at records the latest archive action; unarchiving
+        # clears it. Re-archiving keeps the original timestamp.
+        if new_archived and not habit["archived"]:
+            archived_at = _now()
+        elif new_archived:
+            archived_at = habit.get("archived_at")
+        else:
+            archived_at = None
+        self._conn.execute(
+            "UPDATE habits SET name=?, description=?, "
+            "target_per_week=?, archived=?, archived_at=? WHERE id=?",
+            (habit["name"] if name is None else name,
+             habit["description"] if description is None else description,
+             (habit["target_per_week"] if target_per_week is None
+              else target_per_week),
+             1 if new_archived else 0, archived_at, habit_id),
+        )
+        self._conn.commit()
+        return self.get_habit(habit_id)
+
+    def delete_habit(self, habit_id: int) -> bool:
+        """Hard-delete a habit and all its check-ins (one transaction)."""
+        if self.get_habit(habit_id) is None:
+            return False
+        try:
+            self._conn.execute(
+                "DELETE FROM habit_checkins WHERE habit_id=?", (habit_id,))
+            self._conn.execute(
+                "DELETE FROM habits WHERE id=?", (habit_id,))
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        return True
+
+    def add_checkin(self, habit_id: int, checkin_date: str,
+                    note: str = "",
+                    created_at: str | None = None) -> dict | None:
+        """Record a check-in, or None if that date is already checked.
+
+        The UNIQUE(habit_id, checkin_date) constraint is the guard;
+        the API layer turns None into a 409 so a double-tap can
+        never inflate a streak.
+        """
+        try:
+            cur = self._conn.execute(
+                "INSERT INTO habit_checkins(habit_id, checkin_date, "
+                "note, created_at) VALUES (?,?,?,?)",
+                (habit_id, checkin_date, note, created_at or _now()),
+            )
+            self._conn.commit()
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            return None
+        return self.get_checkin(cur.lastrowid)
+
+    def get_checkin(self, checkin_id: int) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM habit_checkins WHERE id=?",
+            (checkin_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_checkins(self, habit_id: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM habit_checkins WHERE habit_id=? "
+            "ORDER BY checkin_date DESC", (habit_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def checkin_dates_by_habit(self) -> dict[int, list[date]]:
+        """All check-in dates grouped by habit id (for streak stats)."""
+        grouped: dict[int, list[date]] = {}
+        for row in self._conn.execute(
+                "SELECT habit_id, checkin_date FROM habit_checkins "
+                "ORDER BY checkin_date"):
+            try:
+                day = date.fromisoformat(row["checkin_date"])
+            except (TypeError, ValueError):
+                continue  # never let a malformed legacy row crash stats
+            grouped.setdefault(row["habit_id"], []).append(day)
+        return grouped
+
+    def delete_checkin(self, habit_id: int, checkin_date: str) -> bool:
+        """Undo a check-in (the user correcting a mistaken tap)."""
+        cur = self._conn.execute(
+            "DELETE FROM habit_checkins WHERE habit_id=? "
+            "AND checkin_date=?", (habit_id, checkin_date))
+        self._conn.commit()
+        return cur.rowcount > 0
 
     # -- bulk import -----------------------------------------------------
     def import_batch(self, notes: list[dict], tasks: list[dict],

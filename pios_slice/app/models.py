@@ -654,3 +654,119 @@ class FocusStatsResponse(BaseModel):
     week: FocusPeriodStats
     running: Optional[FocusSessionOut]
     note: str
+
+
+# -- habits --------------------------------------------------------------
+# Daily check-ins + streaks (see app/habits.py). One check-in per
+# habit per calendar date; a missed day breaks the day streak, the
+# only grace is today-not-yet-checked / current-week-in-progress.
+
+
+class HabitCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    # 7 = daily; lower targets suit e.g. gym 3x/week. Week streaks
+    # and weekly completion are measured against this target.
+    target_per_week: int = Field(default=7, ge=1, le=7)
+
+    _name = field_validator("name")(_clean_title)
+
+
+class HabitUpdate(BaseModel):
+    """Partial update; omitted fields keep their current values.
+    archived=true is the soft stop (history kept, check-ins
+    refused); DELETE is the hard delete."""
+
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    target_per_week: Optional[int] = Field(default=None, ge=1, le=7)
+    archived: Optional[bool] = None
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return _clean_title(value)
+
+
+class CheckinCreate(BaseModel):
+    # Calendar date being checked in for; defaults to today (UTC)
+    # at the route. The demo UI sends its local date. Backfilling
+    # the past is allowed; >1 day in the future is a 422 there.
+    checkin_date: Optional[date] = None
+    note: str = Field(default="", max_length=500)
+
+
+class CheckinOut(BaseModel):
+    id: int
+    habit_id: int
+    checkin_date: str
+    note: str
+    created_at: str
+
+
+class HabitWeekStats(BaseModel):
+    week_start: str  # Monday
+    week_end: str  # Sunday
+    checkins: int
+    target: int
+    # checkins / target, capped at 1.0 (extra check-ins show in
+    # the count, never as >100%).
+    completion_rate: float
+    target_met: bool
+
+
+class HabitDayCheck(BaseModel):
+    date: str
+    checked: bool
+
+
+class HabitLast28(BaseModel):
+    checkins: int
+    expected: int  # 4 x target_per_week
+    completion_rate: float  # capped at 1.0
+
+
+class HabitOut(BaseModel):
+    id: int
+    name: str
+    description: str
+    target_per_week: int
+    archived: bool
+    created_at: str
+    archived_at: Optional[str] = None
+    # Stats as of the reference date (?date=, default today UTC);
+    # check-ins after it never count.
+    checked_today: bool
+    current_streak_days: int
+    # Streak alive through yesterday but today unchecked (the one
+    # grace); a fully missed day breaks the streak.
+    streak_at_risk: bool
+    longest_streak_days: int
+    current_streak_weeks: int
+    longest_streak_weeks: int
+    this_week: HabitWeekStats
+    last_week: HabitWeekStats
+    last_7_days: list[HabitDayCheck]
+    last_28_days: HabitLast28
+    total_checkins: int
+    last_checkin_date: Optional[str] = None
+
+
+class HabitsSummary(BaseModel):
+    active_habits: int
+    checked_today: int
+    streaks_at_risk: int
+    weekly_targets_met: int
+    # Mean of active habits' this-week rates; null when there are
+    # no active habits, never a fabricated 0%.
+    average_weekly_completion_rate: Optional[float]
+    longest_current_streak_days: int
+
+
+class HabitsResponse(BaseModel):
+    date: str  # reference date the stats are as of
+    habits: list[HabitOut]
+    summary: HabitsSummary
+    note: str

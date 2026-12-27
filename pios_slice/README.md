@@ -164,6 +164,32 @@ documents every update in
   (never auto-completed). Starting/completing a session does not
   change the linked task's status. Focus sessions are not yet part
   of export/import (notes/tasks/approvals only) — roadmap.
+- **Habits:** daily check-ins with honest streaks. A habit has a
+  `target_per_week` (1–7, default 7 = daily); `POST /habits`,
+  `GET /habits` (`?date=` for as-of stats, `?include_archived=`),
+  `GET/PATCH/DELETE /habits/{id}` (PATCH renames/retargets or
+  archives — archive keeps history and refuses check-ins, DELETE
+  hard-deletes habit + check-ins), `POST /habits/{id}/checkins`
+  (one per habit per calendar date — a duplicate is a 409, never
+  double-counted; backfilling the past is allowed, more than one
+  day in the future is a 422), `GET /habits/{id}/checkins`, and
+  `DELETE /habits/{id}/checkins/{date}` to undo a mistaken tap.
+  Each habit reports `checked_today`, current/longest day streaks,
+  current/longest week streaks (consecutive Monday–Sunday weeks
+  meeting the target), this/last week's check-ins vs target with
+  completion rate capped at 100%, last-7-days dots data, last-28-
+  days completion vs 4× target, and totals; the list adds a
+  summary (active, checked today, streaks at risk, weekly targets
+  met, average weekly completion — `null` when no active habits).
+  Streak rules are strict: **a missed day breaks the day streak —
+  no skip/freeze days**. The only grace is that today not yet
+  checked does not break a streak through yesterday (flagged
+  `streak_at_risk`), and the current week does not break a week
+  streak before it ends. Honest limits: only days you check in
+  count — nothing is inferred from tasks or focus sessions, and
+  **no reminder/notification is sent**; check-in dates are
+  calendar dates you supply (the UI sends its local date); habits
+  are not yet part of export/import — roadmap.
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
@@ -186,7 +212,7 @@ documents every update in
 - **Demo UI:** `GET /` serves a single-page vanilla-JS interface
   (add note/task, your-memory list, search with scores, plan,
   approve/reject, reminders, focus timer with browser countdown,
-  weekly review, knowledge graph,
+  weekly review, knowledge graph, habits with check-in/streaks,
   mark-done with
   next-occurrence feedback, export download + import preview/apply)
   with no
@@ -232,6 +258,7 @@ Layering: `app/main.py` (routes) → `app/store.py` (SQLite),
 `app/review.py` (weekly review aggregation),
 `app/graph.py` (knowledge-graph derivation),
 `app/focus.py` (focus-session counting rules + stats),
+`app/habits.py` (habit streak/weekly-completion rules),
 `app/portability.py` (export/import),
 `app/models.py` (schemas).
 
@@ -271,8 +298,10 @@ Then open <http://localhost:8000/> and:
 
 1. **Search** `spring boot` — seeded notes/tasks come back ranked
    with scores.
-2. **Check Today's plan, Reminders, Focus session, Weekly review
-   and the Knowledge graph** — start a 1-minute focus session on a
+2. **Check Today's plan, Reminders, Focus session, Habits, Weekly
+   review and the Knowledge graph** — the seeded DSA habit has a
+   streak at risk today; check in to extend it. Start a 1-minute
+   focus session on a
    seeded task to see the browser countdown and today/week stats,
    seeded tasks ranked with priority scores
    and reasons, overdue/soon-due listed by urgency, and seeded
@@ -317,6 +346,10 @@ a seeded local run, regenerated as the UI changes.
 | POST | `/focus/{id}/complete` | Record completion; counted minutes = actual elapsed capped at planned |
 | POST | `/focus/{id}/abandon` | Record abandonment; partial minutes kept and reported separately |
 | GET | `/focus/stats?date=` | Today + Monday–Sunday week focus stats: sessions, completion rate, focus/partial minutes |
+| POST / GET | `/habits?date=&include_archived=` | Create / list habits with streak + weekly stats as of a date, plus summary |
+| GET / PATCH / DELETE | `/habits/{id}` | One habit / rename, retarget, archive-unarchive / hard-delete with check-ins |
+| POST / GET | `/habits/{id}/checkins` | Check in for a date (duplicate 409, future 422, archived 409) / list check-ins |
+| DELETE | `/habits/{id}/checkins/{date}` | Undo a check-in |
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
@@ -340,6 +373,10 @@ curl -X POST localhost:8000/focus/start -H 'content-type: application/json' \
 curl localhost:8000/focus/current
 curl -X POST localhost:8000/focus/1/complete
 curl localhost:8000/focus/stats
+curl -X POST localhost:8000/habits -H 'content-type: application/json' \
+  -d '{"name":"DSA practice","target_per_week":5}'
+curl -X POST localhost:8000/habits/1/checkins -H 'content-type: application/json' -d '{}'
+curl localhost:8000/habits
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
   -d '{"goal":"Apply for backend job roles"}'
 curl -X POST localhost:8000/approvals/1/approve
@@ -356,6 +393,13 @@ pytest -q
 ```
 
 Covers note/task CRUD and delete, status pipeline + filtering,
+habits (CRUD + validation, check-in/duplicate-409/future-422/undo,
+today-grace streak at risk vs broken after a missed day, longest
+streaks, weekly completion capped at 100% with week-streak
+in-progress grace, as-of `?date=` excluding later check-ins,
+archive refusing check-ins while keeping history, empty summary
+with null average rate, pre-habit database gaining both tables,
+UI markers),
 focus sessions (start/complete/abandon lifecycle, one-running 409,
 double-end 409, minutes/task validation, counted minutes as actual
 elapsed capped at planned, today/week stats with completion rate
