@@ -67,6 +67,35 @@ CREATE TABLE IF NOT EXISTS journal_entries (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    quarter TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS key_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    unit TEXT NOT NULL DEFAULT '',
+    start_value REAL NOT NULL DEFAULT 0,
+    current_value REAL NOT NULL DEFAULT 0,
+    target_value REAL NOT NULL,
+    weight REAL NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goal_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ref_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(goal_id, kind, ref_id)
+);
 CREATE TABLE IF NOT EXISTS focus_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER,
@@ -569,6 +598,159 @@ class Store:
             except (TypeError, ValueError):
                 entry[field] = []
         return entry
+
+
+    # -- goals / OKRs ----------------------------------------------------
+    # Quarterly goals with key results (see app/goals.py). Links to
+    # tasks/habits are plain references (no foreign keys, same
+    # pattern as focus task_id): deleting a task/habit leaves the
+    # link row, which the API layer filters out of views rather
+    # than crashing or inventing a title. Deleting a goal removes
+    # its key results and links with it.
+    def add_goal(self, title: str, description: str, quarter: str,
+                 created_at: str | None = None) -> dict:
+        cur = self._conn.execute(
+            "INSERT INTO goals(title, description, quarter, status, "
+            "created_at) VALUES (?,?,?,'active',?)",
+            (title, description, quarter, created_at or _now()))
+        self._conn.commit()
+        return self.get_goal(cur.lastrowid)
+
+    def get_goal(self, goal_id: int) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM goals WHERE id=?", (goal_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_goals(self, quarter: str | None = None,
+                   status: str | None = None) -> list[dict]:
+        query, params = "SELECT * FROM goals WHERE 1=1", []
+        if quarter:
+            query += " AND quarter=?"; params.append(quarter)
+        if status:
+            query += " AND status=?"; params.append(status)
+        rows = self._conn.execute(
+            query + " ORDER BY quarter DESC, id DESC", params).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_goal(self, goal_id: int, *, title=None, description=None,
+                    quarter=None, status=None) -> dict | None:
+        goal = self.get_goal(goal_id)
+        if goal is None:
+            return None
+        new_status = goal["status"] if status is None else status
+        # completed_at records entering 'completed' (preserved on a
+        # repeat), and clears when the goal leaves that status, so
+        # it never claims a completion date for an active goal.
+        if new_status == "completed":
+            completed_at = (goal.get("completed_at")
+                            if goal["status"] == "completed" else _now())
+        else:
+            completed_at = None
+        self._conn.execute(
+            "UPDATE goals SET title=?, description=?, quarter=?, "
+            "status=?, completed_at=? WHERE id=?",
+            (goal["title"] if title is None else title,
+             goal["description"] if description is None else description,
+             goal["quarter"] if quarter is None else quarter,
+             new_status, completed_at, goal_id))
+        self._conn.commit()
+        return self.get_goal(goal_id)
+
+    def delete_goal(self, goal_id: int) -> bool:
+        if self.get_goal(goal_id) is None:
+            return False
+        try:
+            self._conn.execute(
+                "DELETE FROM key_results WHERE goal_id=?", (goal_id,))
+            self._conn.execute(
+                "DELETE FROM goal_links WHERE goal_id=?", (goal_id,))
+            self._conn.execute("DELETE FROM goals WHERE id=?", (goal_id,))
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        return True
+
+    def add_key_result(self, goal_id: int, title: str, unit: str,
+                       start_value: float, current_value: float,
+                       target_value: float, weight: float = 1.0) -> dict:
+        now = _now()
+        cur = self._conn.execute(
+            "INSERT INTO key_results(goal_id, title, unit, start_value, "
+            "current_value, target_value, weight, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (goal_id, title, unit, start_value, current_value,
+             target_value, weight, now, now))
+        self._conn.commit()
+        return self.get_key_result(cur.lastrowid)
+
+    def get_key_result(self, kr_id: int) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM key_results WHERE id=?", (kr_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_key_results(self, goal_id: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM key_results WHERE goal_id=? ORDER BY id",
+            (goal_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_key_result(self, kr_id: int, *, title=None, unit=None,
+                          start_value=None, current_value=None,
+                          target_value=None, weight=None) -> dict | None:
+        kr = self.get_key_result(kr_id)
+        if kr is None:
+            return None
+        self._conn.execute(
+            "UPDATE key_results SET title=?, unit=?, start_value=?, "
+            "current_value=?, target_value=?, weight=?, updated_at=? "
+            "WHERE id=?",
+            (kr["title"] if title is None else title,
+             kr["unit"] if unit is None else unit,
+             kr["start_value"] if start_value is None else start_value,
+             kr["current_value"] if current_value is None else current_value,
+             kr["target_value"] if target_value is None else target_value,
+             kr["weight"] if weight is None else weight,
+             _now(), kr_id))
+        self._conn.commit()
+        return self.get_key_result(kr_id)
+
+    def delete_key_result(self, kr_id: int) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM key_results WHERE id=?", (kr_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def add_goal_link(self, goal_id: int, kind: str,
+                      ref_id: int) -> dict | None:
+        """Link a task/habit, or None if already linked (UNIQUE)."""
+        try:
+            cur = self._conn.execute(
+                "INSERT INTO goal_links(goal_id, kind, ref_id, "
+                "created_at) VALUES (?,?,?,?)",
+                (goal_id, kind, ref_id, _now()))
+            self._conn.commit()
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM goal_links WHERE id=?",
+            (cur.lastrowid,)).fetchone()
+        return dict(row)
+
+    def list_goal_links(self, goal_id: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM goal_links WHERE goal_id=? ORDER BY id",
+            (goal_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_goal_link(self, goal_id: int, kind: str,
+                         ref_id: int) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM goal_links WHERE goal_id=? AND kind=? "
+            "AND ref_id=?", (goal_id, kind, ref_id))
+        self._conn.commit()
+        return cur.rowcount > 0
 
     # -- bulk import -----------------------------------------------------
     def import_batch(self, notes: list[dict], tasks: list[dict],

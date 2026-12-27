@@ -98,8 +98,8 @@ DEMO_JOURNAL = [
 
 
 def seed(store: Store, force: bool = False) -> dict:
-    """Insert demo notes/tasks/habits/journal. Skips if data exists unless
-    force=True."""
+    """Insert demo notes/tasks/habits/journal/goal. Skips if data exists
+    unless force=True."""
     existing_notes = len(store.list_notes())
     existing_tasks = len(store.list_tasks())
     if (existing_notes or existing_tasks) and not force:
@@ -107,13 +107,17 @@ def seed(store: Store, force: bool = False) -> dict:
                 "tasks": existing_tasks}
     for title, body, tags in DEMO_NOTES:
         store.add_note(title, body, tags)
+    task_ids = {}
     for title, detail, status, due_in_days, tags, recurrence in DEMO_TASKS:
         due_date = (None if due_in_days is None else
                     (date.today() + timedelta(days=due_in_days)).isoformat())
-        store.add_task(title, detail, status, due_date, tags,
-                       recurrence=recurrence)
+        task_ids[title] = store.add_task(
+            title, detail, status, due_date, tags,
+            recurrence=recurrence)["id"]
+    habit_ids = {}
     for name, description, target, offsets in DEMO_HABITS:
         habit = store.add_habit(name, description, target)
+        habit_ids[name] = habit["id"]
         for offset in offsets:
             day = date.today() - timedelta(days=offset)
             store.add_checkin(habit["id"], day.isoformat(),
@@ -123,9 +127,25 @@ def seed(store: Store, force: bool = False) -> dict:
         store.upsert_journal_entry(
             day.isoformat(), mood=mood, energy=energy,
             gratitude=gratitude, wins=wins, tomorrow_focus=focus)
+    # One labelled demo OKR for the current quarter: two key
+    # results at partial progress, linked to a demo task + habit
+    # as evidence (links do not move the percentage).
+    from app.goals import quarter_of
+    goal = store.add_goal(
+        "Demo: land a backend role",
+        "Fictional demo objective for the quarterly view.",
+        quarter_of(date.today()))
+    store.add_key_result(goal["id"], "Demo: tailored applications sent",
+                         "applications", 0, 18, 40, weight=2)
+    store.add_key_result(goal["id"], "Demo: mock interviews completed",
+                         "mocks", 0, 3, 10, weight=1)
+    store.add_goal_link(goal["id"], "task",
+                        task_ids["Demo: apply to backend roles"])
+    store.add_goal_link(goal["id"], "habit",
+                        habit_ids["Demo: DSA practice"])
     return {"seeded": True, "notes": len(DEMO_NOTES),
             "tasks": len(DEMO_TASKS), "habits": len(DEMO_HABITS),
-            "journal": len(DEMO_JOURNAL)}
+            "journal": len(DEMO_JOURNAL), "goals": 1}
 
 
 def main() -> None:
@@ -139,7 +159,8 @@ def main() -> None:
         print(f"Seeded demo data into {store.db_path}: "
               f"{result['notes']} notes, {result['tasks']} tasks, "
               f"{result['habits']} habits, "
-              f"{result['journal']} journal entries.")
+              f"{result['journal']} journal entries, "
+              f"{result['goals']} goal.")
     else:
         print(f"Database {store.db_path} already has "
               f"{result['notes']} notes and {result['tasks']} tasks; "

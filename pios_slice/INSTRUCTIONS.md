@@ -108,7 +108,17 @@ CI runs the same tests on GitHub Actions for every push touching
     not-causation / recorded-in-PIOS-only / not-medical-advice
     caveat. No diagnosis, recommendation, or notification may be
     built on journal data without a separate explicit decision.
-14. **README stays current:** if behaviour, endpoints, or run steps change,
+14. **Goal progress stays metric-only and human-decided:** goal
+    progress is the weighted average of key-result progress
+    ((current-start)/(target-start), capped 0-100%, decreasing
+    metrics supported), `null` when a goal has no key results —
+    never a fabricated 0%. Linked tasks/habits are evidence shown
+    beside the goal and must never feed the percentage; only the
+    user updating a key result's current value moves it. 100%
+    must never auto-complete a goal, quarter time-elapsed stays
+    labelled context (not a judgement), and no goal
+    reminder/notification without a consent-gated channel.
+15. **README stays current:** if behaviour, endpoints, or run steps change,
    update `README.md` in the same commit.
 
 ## Roadmap order

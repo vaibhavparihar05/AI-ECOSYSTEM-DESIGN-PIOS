@@ -160,7 +160,7 @@ def test_seed_demo_creates_expected_counts(tmp_path):
     store = Store(str(tmp_path / "seed.db"))
     result = seed_demo.seed(store)
     assert result == {"seeded": True, "notes": 5, "tasks": 5,
-                      "habits": 2, "journal": 7}
+                      "habits": 2, "journal": 7, "goals": 1}
     assert len(store.list_notes()) == 5
     assert len(store.list_tasks()) == 5
     assert all(n["title"].startswith("Demo:") for n in store.list_notes())
@@ -1796,3 +1796,184 @@ def test_journal_table_created_on_pre_journal_database(tmp_path):
     assert store.get_journal_entry("2026-12-27")["wins"] == ["upgraded"]
     assert store.delete_journal_entry("2026-12-27") is True
     assert store.list_journal_entries() == []
+
+
+def test_goal_crud_progress_null_without_key_results(client):
+    r = client.post("/goals", json={"title": "Land a backend role",
+                                    "quarter": "2027-Q1"})
+    assert r.status_code == 201
+    goal = r.json()
+    # No KRs: progress is null, never a fabricated 0%.
+    assert goal["progress_percent"] is None
+    assert goal["status"] == "active"
+    assert client.post("/goals", json={
+        "title": "x", "quarter": "2027-Q5"}).status_code == 422
+    assert client.post("/goals", json={"title": "  "}).status_code == 422
+    assert len(client.get("/goals",
+                          params={"quarter": "2027-Q1"}).json()) == 1
+    assert client.get("/goals",
+                      params={"quarter": "2027-Q2"}).json() == []
+    # Completing records a timestamp; reopening clears it.
+    done = client.patch(f"/goals/{goal['id']}",
+                        json={"status": "completed"}).json()
+    assert done["completed_at"]
+    reopened = client.patch(f"/goals/{goal['id']}",
+                            json={"status": "active"}).json()
+    assert reopened["completed_at"] is None
+    assert client.get("/goals/9999").status_code == 404
+    assert client.delete(f"/goals/{goal['id']}").status_code == 204
+    assert client.get("/goals").json() == []
+
+
+def test_key_result_progress_weighted_and_capped(client):
+    goal = client.post("/goals", json={
+        "title": "Get hired", "quarter": "2027-Q1"}).json()
+    kr1 = client.post(f"/goals/{goal['id']}/key-results", json={
+        "title": "Applications", "unit": "applications",
+        "current_value": 18, "target_value": 40, "weight": 2})
+    assert kr1.status_code == 201
+    assert kr1.json()["progress_percent"] == 45.0
+    kr2 = client.post(f"/goals/{goal['id']}/key-results", json={
+        "title": "Mocks", "current_value": 3, "target_value": 10})
+    assert kr2.json()["progress_percent"] == 30.0
+    view = client.get(f"/goals/{goal['id']}").json()
+    # Weighted: (45*2 + 30*1) / 3 = 40.
+    assert view["progress_percent"] == 40.0
+    # Overshoot caps at 100 and does not auto-complete the goal.
+    updated = client.patch(
+        f"/goals/{goal['id']}/key-results/{kr1.json()['id']}",
+        json={"current_value": 55}).json()
+    assert updated["progress_percent"] == 100.0
+    assert updated["target_reached"] is True
+    view = client.get(f"/goals/{goal['id']}").json()
+    assert view["status"] == "active"
+    assert view["key_results_reached"] == 1
+    # target == start is undefined progress: 422 on create and patch.
+    assert client.post(f"/goals/{goal['id']}/key-results", json={
+        "title": "bad", "start_value": 5,
+        "target_value": 5}).status_code == 422
+    assert client.patch(
+        f"/goals/{goal['id']}/key-results/{kr2.json()['id']}",
+        json={"target_value": 0}).status_code == 422
+    assert client.patch(
+        f"/goals/{goal['id']}/key-results/9999",
+        json={"current_value": 1}).status_code == 404
+    assert client.delete(
+        f"/goals/{goal['id']}/key-results/{kr2.json()['id']}"
+    ).status_code == 204
+
+
+def test_key_result_decreasing_metric(client):
+    goal = client.post("/goals", json={
+        "title": "Health", "quarter": "2027-Q1"}).json()
+    kr = client.post(f"/goals/{goal['id']}/key-results", json={
+        "title": "Weight", "unit": "kg", "start_value": 80,
+        "current_value": 75, "target_value": 70}).json()
+    assert kr["progress_percent"] == 50.0
+    # Backsliding past the start caps at 0, not negative.
+    kr = client.patch(f"/goals/{goal['id']}/key-results/{kr['id']}",
+                      json={"current_value": 84}).json()
+    assert kr["progress_percent"] == 0.0
+
+
+def test_goal_links_tasks_habits_evidence_not_progress(client):
+    goal = client.post("/goals", json={
+        "title": "Get hired", "quarter": "2027-Q1"}).json()
+    client.post(f"/goals/{goal['id']}/key-results", json={
+        "title": "Applications", "current_value": 10,
+        "target_value": 20})
+    task = client.post("/tasks", json={"title": "Apply"}).json()
+    habit = client.post("/habits", json={
+        "name": "DSA", "target_per_week": 5}).json()
+    link = client.post(f"/goals/{goal['id']}/links",
+                       json={"kind": "task", "ref_id": task["id"]})
+    assert link.status_code == 201
+    assert client.post(f"/goals/{goal['id']}/links", json={
+        "kind": "task", "ref_id": task["id"]}).status_code == 409
+    assert client.post(f"/goals/{goal['id']}/links", json={
+        "kind": "habit", "ref_id": 9999}).status_code == 404
+    assert client.post(f"/goals/{goal['id']}/links", json={
+        "kind": "habit", "ref_id": habit["id"]}).status_code == 201
+    view = client.get(f"/goals/{goal['id']}").json()
+    assert view["linked_tasks_total"] == 1
+    assert view["linked_tasks_done"] == 0
+    assert view["linked_habits"][0]["name"] == "DSA"
+    assert view["progress_percent"] == 50.0
+    # Completing the linked task updates evidence, not progress.
+    client.patch(f"/tasks/{task['id']}", json={"status": "done"})
+    view = client.get(f"/goals/{goal['id']}").json()
+    assert view["linked_tasks_done"] == 1
+    assert view["progress_percent"] == 50.0
+    assert client.delete(
+        f"/goals/{goal['id']}/links/task/{task['id']}"
+    ).status_code == 204
+    assert client.delete(
+        f"/goals/{goal['id']}/links/task/{task['id']}"
+    ).status_code == 404
+
+
+def test_goals_quarterly_view(client):
+    g1 = client.post("/goals", json={
+        "title": "Hired", "quarter": "2027-Q1"}).json()
+    client.post(f"/goals/{g1['id']}/key-results", json={
+        "title": "Apps", "current_value": 20, "target_value": 40})
+    client.post("/goals", json={"title": "No KRs yet",
+                                "quarter": "2027-Q1"})
+    g3 = client.post("/goals", json={
+        "title": "Done thing", "quarter": "2027-Q1"}).json()
+    client.patch(f"/goals/{g3['id']}", json={"status": "completed"})
+    client.post("/goals", json={"title": "Later",
+                                "quarter": "2027-Q2"})
+    data = client.get("/goals/quarter", params={
+        "quarter": "2027-Q1", "date": "2027-02-15"}).json()
+    assert data["quarter_start"] == "2027-01-01"
+    assert data["quarter_end"] == "2027-03-31"
+    assert data["state"] == "current"
+    assert data["days_total"] == 90
+    assert data["days_elapsed"] == 46
+    sm = data["summary"]
+    assert sm["total_goals"] == 3
+    assert sm["active"] == 2
+    assert sm["completed"] == 1
+    assert sm["active_without_key_results"] == 1
+    # Average over active goals WITH KRs only (50), not diluted by
+    # the KR-less goal or the completed one.
+    assert sm["average_active_progress_percent"] == 50.0
+    assert "do not change the percentage" in data["note"]
+    # Date resolution + validation + empty quarter null average.
+    by_date = client.get("/goals/quarter",
+                         params={"date": "2027-05-01"}).json()
+    assert by_date["quarter"] == "2027-Q2"
+    empty = client.get("/goals/quarter",
+                       params={"quarter": "2028-Q3"}).json()
+    assert empty["summary"]["average_active_progress_percent"] is None
+    assert client.get("/goals/quarter",
+                      params={"quarter": "Q1-2027"}).status_code == 422
+    html = client.get("/").text
+    for marker in ('id="goal-form"', 'id="kr-form"', 'id="goals-list"',
+                   'id="goals-quarter"', 'id="refresh-goals"',
+                   "Goals this quarter"):
+        assert marker in html
+
+
+def test_goals_tables_created_on_pre_goals_database(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', "
+        "tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO notes(title, body, tags, created_at) "
+        "VALUES ('old note', '', '[]', '2026-12-20T09:00:00+00:00')")
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert [n["title"] for n in store.list_notes()] == ["old note"]
+    goal = store.add_goal("Upgraded", "", "2027-Q1")
+    kr = store.add_key_result(goal["id"], "Apps", "", 0, 5, 10)
+    assert store.list_key_results(goal["id"])[0]["id"] == kr["id"]
+    assert store.delete_goal(goal["id"]) is True
+    assert store.list_key_results(goal["id"]) == []

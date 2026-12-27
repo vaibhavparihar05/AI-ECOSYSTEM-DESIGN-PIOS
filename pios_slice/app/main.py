@@ -6,7 +6,8 @@ rule-based planner whose proposals
 wait for human approval, recurring tasks + reminders, weekly
 review, knowledge graph over notes/tasks/tags, Pomodoro-style
 focus sessions, habit tracking with check-ins/streaks,
-daily journal with mood/energy trend, JSON
+daily journal with mood/energy trend, quarterly goals/OKRs
+with key-result progress, JSON
 export/import for backup/portability. No
 external calls, no connectors, no execution, no notifications
 sent, no background timers.
@@ -19,16 +20,21 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import (focus, graph, habits, journal, planner, portability,
+from . import (focus, goals, graph, habits, journal, planner,
+               portability,
                recurrence, review)
 from .models import (
     ApprovalOut, CheckinCreate, CheckinOut, DailyPlanResponse,
     ExportPayload, FocusSessionOut,
-    FocusStart, FocusStatsResponse, GraphResponse, HabitCreate,
+    FocusStart, FocusStatsResponse, GoalCreate, GoalLinkCreate,
+    GoalLinkOut, GoalOut, GoalStatus, GoalUpdate, GraphResponse,
+    HabitCreate,
     HabitOut, HabitUpdate, HabitsResponse,
     ImportPayload,
     ImportResult, JournalEntryCreate, JournalEntryOut,
-    JournalTrendResponse, NoteCreate, NoteOut, PlanRequest, PlanResponse,
+    JournalTrendResponse, KeyResultCreate, KeyResultOut,
+    KeyResultUpdate, NoteCreate, NoteOut, PlanRequest, PlanResponse,
+    QuarterResponse,
     RemindersResponse, SearchHit, TaskCreate, TaskOut, TaskStatus,
     WeeklyReviewResponse,
     TaskUpdate, TaskUpdateOut,
@@ -440,6 +446,169 @@ def create_app(store: Store | None = None) -> FastAPI:
     def delete_journal_entry(entry_date: date) -> None:
         if not db().delete_journal_entry(entry_date.isoformat()):
             raise HTTPException(404, "journal entry not found")
+
+
+    # -- goals / OKRs ----------------------------------------------------
+    def _goal_view(goal: dict, reference: date | None = None) -> dict:
+        links = db().list_goal_links(goal["id"])
+        linked_tasks, linked_habits = [], []
+        grouped = db().checkin_dates_by_habit()
+        reference = reference or datetime.now(timezone.utc).date()
+        week_start = reference - timedelta(days=reference.weekday())
+        for link in links:
+            if link["kind"] == "task":
+                task = db().get_task(link["ref_id"])
+                if task is not None:  # deleted tasks drop out of view
+                    linked_tasks.append(task)
+            elif link["kind"] == "habit":
+                habit = db().get_habit(link["ref_id"])
+                if habit is not None:
+                    dates = grouped.get(habit["id"], [])
+                    linked_habits.append({
+                        "id": habit["id"], "name": habit["name"],
+                        "archived": habit["archived"],
+                        "this_week_checkins": sum(
+                            1 for d in dates
+                            if week_start <= d <= reference),
+                        "target_per_week": habit["target_per_week"],
+                    })
+        return goals.goal_view(goal, db().list_key_results(goal["id"]),
+                               linked_tasks, linked_habits)
+
+    def _require_goal(goal_id: int) -> dict:
+        goal = db().get_goal(goal_id)
+        if goal is None:
+            raise HTTPException(404, "goal not found")
+        return goal
+
+    @app.post("/goals", response_model=GoalOut, status_code=201)
+    def create_goal(payload: GoalCreate) -> dict:
+        """Create a quarterly goal (quarter defaults to the current
+        calendar quarter). Progress starts null until key results
+        are added — never a fabricated 0%."""
+        quarter = payload.quarter or goals.quarter_of(
+            datetime.now(timezone.utc).date())
+        goal = db().add_goal(payload.title, payload.description, quarter)
+        return _goal_view(goal)
+
+    @app.get("/goals", response_model=list[GoalOut])
+    def list_goals(quarter: str | None = None,
+                   status: GoalStatus | None = None) -> list[dict]:
+        if quarter is not None and goals.parse_quarter(
+                quarter.strip().upper()) is None:
+            raise HTTPException(422, "quarter must look like 2027-Q1")
+        return [_goal_view(g) for g in db().list_goals(
+            quarter.strip().upper() if quarter else None,
+            status.value if status else None)]
+
+    # Defined before /goals/{goal_id} so "quarter" is not an id.
+    @app.get("/goals/quarter", response_model=QuarterResponse)
+    def goals_quarter(
+        quarter: str | None = None,
+        quarter_date: date | None = Query(default=None, alias="date"),
+    ) -> dict:
+        """Quarterly view: that quarter's goals with progress, a
+        status/progress summary, and calendar time elapsed as
+        context. ?quarter=2027-Q1, or ?date= to resolve the
+        quarter containing a date (default today). Read-only."""
+        reference = quarter_date or datetime.now(timezone.utc).date()
+        resolved = (quarter.strip().upper() if quarter
+                    else goals.quarter_of(reference))
+        if goals.parse_quarter(resolved) is None:
+            raise HTTPException(422, "quarter must look like 2027-Q1")
+        views = [_goal_view(g, reference)
+                 for g in db().list_goals(quarter=resolved)]
+        return goals.quarter_view(resolved, views, reference=reference)
+
+    @app.get("/goals/{goal_id}", response_model=GoalOut)
+    def get_goal(goal_id: int) -> dict:
+        return _goal_view(_require_goal(goal_id))
+
+    @app.patch("/goals/{goal_id}", response_model=GoalOut)
+    def update_goal(goal_id: int, payload: GoalUpdate) -> dict:
+        """Rename/move quarter/change status. Completing records
+        completed_at; reopening clears it. 100% progress never
+        auto-completes — status is a human decision."""
+        _require_goal(goal_id)
+        goal = db().update_goal(
+            goal_id, title=payload.title,
+            description=payload.description, quarter=payload.quarter,
+            status=payload.status.value if payload.status else None)
+        return _goal_view(goal)
+
+    @app.delete("/goals/{goal_id}", status_code=204)
+    def delete_goal(goal_id: int) -> None:
+        if not db().delete_goal(goal_id):
+            raise HTTPException(404, "goal not found")
+
+    @app.post("/goals/{goal_id}/key-results",
+              response_model=KeyResultOut, status_code=201)
+    def create_key_result(goal_id: int,
+                          payload: KeyResultCreate) -> dict:
+        _require_goal(goal_id)
+        kr = db().add_key_result(
+            goal_id, payload.title, payload.unit, payload.start_value,
+            payload.current_value, payload.target_value, payload.weight)
+        return goals.kr_view(kr)
+
+    @app.patch("/goals/{goal_id}/key-results/{kr_id}",
+               response_model=KeyResultOut)
+    def update_key_result(goal_id: int, kr_id: int,
+                          payload: KeyResultUpdate) -> dict:
+        """Update a key result — typically current_value as the
+        metric moves. The merged start/target must still differ."""
+        _require_goal(goal_id)
+        kr = db().get_key_result(kr_id)
+        if kr is None or kr["goal_id"] != goal_id:
+            raise HTTPException(404, "key result not found")
+        start = (kr["start_value"] if payload.start_value is None
+                 else payload.start_value)
+        target = (kr["target_value"] if payload.target_value is None
+                  else payload.target_value)
+        if target == start:
+            raise HTTPException(
+                422, "target_value must differ from start_value")
+        updated = db().update_key_result(
+            kr_id, title=payload.title, unit=payload.unit,
+            start_value=payload.start_value,
+            current_value=payload.current_value,
+            target_value=payload.target_value, weight=payload.weight)
+        return goals.kr_view(updated)
+
+    @app.delete("/goals/{goal_id}/key-results/{kr_id}",
+                status_code=204)
+    def delete_key_result(goal_id: int, kr_id: int) -> None:
+        _require_goal(goal_id)
+        kr = db().get_key_result(kr_id)
+        if kr is None or kr["goal_id"] != goal_id:
+            raise HTTPException(404, "key result not found")
+        db().delete_key_result(kr_id)
+
+    @app.post("/goals/{goal_id}/links", response_model=GoalLinkOut,
+              status_code=201)
+    def create_goal_link(goal_id: int,
+                         payload: GoalLinkCreate) -> dict:
+        """Link a task or habit as supporting evidence. Links are
+        shown beside the goal and never change its progress %.
+        Duplicate link is a 409; missing task/habit is a 404."""
+        _require_goal(goal_id)
+        exists = (db().get_task(payload.ref_id) if payload.kind == "task"
+                  else db().get_habit(payload.ref_id))
+        if exists is None:
+            raise HTTPException(404, f"{payload.kind} not found")
+        link = db().add_goal_link(goal_id, payload.kind, payload.ref_id)
+        if link is None:
+            raise HTTPException(409, "already linked to this goal")
+        return link
+
+    @app.delete("/goals/{goal_id}/links/{kind}/{ref_id}",
+                status_code=204)
+    def delete_goal_link(goal_id: int, kind: str, ref_id: int) -> None:
+        _require_goal(goal_id)
+        if kind not in ("task", "habit"):
+            raise HTTPException(422, "kind must be task or habit")
+        if not db().delete_goal_link(goal_id, kind, ref_id):
+            raise HTTPException(404, "link not found")
 
     # -- export / import -------------------------------------------------
     @app.get("/export", response_model=ExportPayload)

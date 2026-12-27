@@ -866,3 +866,172 @@ class JournalTrendResponse(BaseModel):
     correlations: JournalCorrelations
     grouped_averages: JournalGroupedAverages
     note: str
+
+
+# -- goals / OKRs --------------------------------------------------------
+# Quarterly goals with key results (see app/goals.py). Progress is
+# (current-start)/(target-start) capped 0-100, weighted across KRs;
+# null when a goal has no KRs. Linked tasks/habits are evidence
+# only and never change the percentage.
+
+
+class GoalStatus(str, Enum):
+    active = "active"
+    completed = "completed"
+    abandoned = "abandoned"
+
+
+def _clean_quarter(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    value = value.strip().upper()
+    from .goals import parse_quarter
+    if parse_quarter(value) is None:
+        raise ValueError("quarter must look like 2027-Q1")
+    return value
+
+
+class GoalCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    # 'YYYY-Qn'; defaults to the current quarter at the route.
+    quarter: Optional[str] = None
+
+    _title = field_validator("title")(_clean_title)
+    _quarter = field_validator("quarter")(_clean_quarter)
+
+
+class GoalUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1,
+                                 max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    quarter: Optional[str] = None
+    status: Optional[GoalStatus] = None
+
+    @field_validator("title")
+    @classmethod
+    def _clean_goal_title(cls, value):
+        return None if value is None else _clean_title(value)
+
+    _quarter = field_validator("quarter")(_clean_quarter)
+
+
+class KeyResultCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    unit: str = Field(default="", max_length=50)
+    start_value: float = 0
+    current_value: float = 0
+    target_value: float
+    weight: float = Field(default=1.0, gt=0, le=100)
+
+    _title = field_validator("title")(_clean_title)
+
+    @model_validator(mode="after")
+    def _target_differs_from_start(self):
+        if self.target_value == self.start_value:
+            raise ValueError(
+                "target_value must differ from start_value, "
+                "otherwise progress is undefined")
+        return self
+
+
+class KeyResultUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1,
+                                 max_length=200)
+    unit: Optional[str] = Field(default=None, max_length=50)
+    start_value: Optional[float] = None
+    current_value: Optional[float] = None
+    target_value: Optional[float] = None
+    weight: Optional[float] = Field(default=None, gt=0, le=100)
+
+    @field_validator("title")
+    @classmethod
+    def _clean_kr_title(cls, value):
+        return None if value is None else _clean_title(value)
+
+
+class KeyResultOut(BaseModel):
+    id: int
+    goal_id: int
+    title: str
+    unit: str
+    start_value: float
+    current_value: float
+    target_value: float
+    weight: float
+    progress_percent: float  # capped 0-100
+    target_reached: bool
+    created_at: str
+    updated_at: str
+
+
+class GoalLinkCreate(BaseModel):
+    kind: Literal["task", "habit"]
+    ref_id: int = Field(ge=1)
+
+
+class GoalLinkOut(BaseModel):
+    id: int
+    goal_id: int
+    kind: str
+    ref_id: int
+    created_at: str
+
+
+class LinkedTask(BaseModel):
+    id: int
+    title: str
+    status: str
+    due_date: Optional[str] = None
+
+
+class LinkedHabit(BaseModel):
+    id: int
+    name: str
+    archived: bool
+    this_week_checkins: int
+    target_per_week: int
+
+
+class GoalOut(BaseModel):
+    id: int
+    title: str
+    description: str
+    quarter: str
+    status: str
+    created_at: str
+    completed_at: Optional[str] = None
+    key_results: list[KeyResultOut]
+    # Weighted average of KR progress; null with no KRs, never 0.
+    progress_percent: Optional[float]
+    key_results_total: int
+    key_results_reached: int
+    linked_tasks: list[LinkedTask]
+    linked_tasks_done: int
+    linked_tasks_total: int
+    linked_habits: list[LinkedHabit]
+
+
+class GoalsSummary(BaseModel):
+    total_goals: int
+    active: int
+    completed: int
+    abandoned: int
+    active_without_key_results: int
+    average_active_progress_percent: Optional[float]
+    key_results_total: int
+    key_results_reached: int
+
+
+class QuarterResponse(BaseModel):
+    quarter: str
+    quarter_start: str
+    quarter_end: str
+    state: str  # upcoming | current | ended
+    days_total: int
+    days_elapsed: int
+    days_remaining: int
+    time_elapsed_percent: float
+    goals: list[GoalOut]
+    summary: GoalsSummary
+    note: str

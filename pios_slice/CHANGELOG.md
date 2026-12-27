@@ -4,6 +4,69 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Goals / OKRs: quarterly objectives, key-result progress
+
+- **Commit:** recorded after push.
+- **What:** New `goals`, `key_results`, and `goal_links` tables
+  (created in place on older databases) and endpoints in new
+  `app/goals.py` + routes: `POST /goals` (quarter `YYYY-Qn`,
+  default current quarter), `GET /goals?quarter=&status=`,
+  `GET/PATCH/DELETE /goals/{id}` (completing records
+  `completed_at`, reopening clears it; delete removes key
+  results and links), `POST /goals/{id}/key-results` and
+  `PATCH/DELETE /goals/{id}/key-results/{kr_id}` (start/current/
+  target values, unit, weight), `POST /goals/{id}/links` +
+  `DELETE /goals/{id}/links/{kind}/{ref_id}` linking tasks and
+  habits as evidence, and `GET /goals/quarter?quarter=&date=`
+  quarterly view (goals with progress, counts by status, average
+  active progress, key results at target, quarter start/end,
+  days elapsed/remaining, time-elapsed percent). Key-result
+  progress is `(current - start) / (target - start)` capped at
+  0–100% (decreasing metrics work: 80→70 at 75 is 50%;
+  overshoot/backsliding cap instead of distorting the average);
+  goal progress is the weight-weighted average. Demo UI gained a
+  Goals this quarter card: quarter summary line, progress bars,
+  key-result rows with inline current-value update, add-goal and
+  add-key-result forms. Demo seed now adds one labelled goal for
+  the current quarter (two key results, 40% weighted progress,
+  linked demo task + habit).
+- **Why:** Tasks, habits, focus, and journal record days and
+  weeks; nothing recorded the quarter-level objective they serve
+  or whether its measurable results are moving. OKRs close the
+  loop from daily plan to quarterly outcome.
+- **Honest label:** a goal with no key results reports progress
+  **`null`, never a fabricated 0%**, and the quarterly average
+  covers only active goals that have key results (null when none
+  do). **Linked tasks/habits never change the percentage** —
+  finishing linked tasks is not moving the metric; only the user
+  updating a key result's current value does, and linked
+  evidence (tasks done/total, habit check-ins this week) is
+  shown beside the goal instead. Reaching 100% does **not**
+  auto-complete a goal; status is a human decision with a
+  recorded timestamp. Quarter time elapsed is a calendar fact
+  for context, explicitly not a judgement, and **no
+  reminder/notification is sent**. `target == start` is a 422
+  (progress undefined). Goals are not yet in export/import —
+  roadmap, stated in README.
+- **Tests/CI:** 67 pytest tests passed locally (61 existing + 6
+  new: goal CRUD/null-progress/quarter validation/complete-
+  reopen timestamps/delete, weighted + capped KR progress with
+  overshoot and target==start 422s, decreasing-metric progress
+  with backsliding capped at 0, task/habit links as evidence
+  that does not move progress incl. duplicate-409/missing-404/
+  unlink, quarterly view summary/time-elapsed/date-resolution/
+  empty-quarter null average + UI markers, pre-goals database
+  gaining the tables; seed-count test updated for 1 goal). Seed
+  smoke-tested (5 notes / 5 tasks / 2 habits / 7 journal
+  entries / 1 goal at 40.0% weighted progress with task+habit
+  links read back). JS syntax checked with `node --check`; zero
+  external assets preserved. CI recorded after push. Screenshots
+  not regenerated (new UI card); fold into the next screenshot
+  refresh.
+- **Next:** Goals + journal + habits + focus sessions in
+  export/import; transformer embeddings behind `rank()`; demo
+  GIF; live-demo hosting decision.
+
 ## 2026-12-27 — Daily journal: mood/energy, gratitude, wins, trend
 
 - **Commit:** recorded after push.

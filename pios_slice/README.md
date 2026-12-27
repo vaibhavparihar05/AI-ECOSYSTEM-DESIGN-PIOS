@@ -216,6 +216,35 @@ documents every update in
   advice**. Nothing about mood is ever inferred from tasks or
   text. Journal entries are not yet part of export/import —
   roadmap.
+- **Goals / OKRs:** quarterly objectives with measurable key
+  results. A goal belongs to a calendar quarter (`2027-Q1`;
+  `POST /goals`, `GET /goals?quarter=&status=`,
+  `GET/PATCH/DELETE /goals/{id}` — completing records
+  `completed_at`, reopening clears it, deleting removes its key
+  results and links). Each key result
+  (`POST /goals/{id}/key-results`, `PATCH/DELETE
+  /goals/{id}/key-results/{kr_id}`) has start/current/target
+  values, a unit, and a weight; progress is
+  `(current - start) / (target - start)` capped at 0–100%, which
+  also works for decreasing metrics (80→70 kg at 75 is 50%), and
+  `target == start` is a 422 because progress would be undefined.
+  Goal progress is the **weighted average** of its key results,
+  and `null` — never a fabricated 0% — when it has none.
+  `POST /goals/{id}/links` links a task or habit as supporting
+  evidence (duplicate 409, missing task/habit 404;
+  `DELETE /goals/{id}/links/{kind}/{ref_id}` unlinks): linked
+  tasks done/total and linked habits' this-week check-ins show
+  beside the goal but **do not change the percentage** — finishing
+  linked tasks is not the same as moving the metric, and only
+  updating a key result's current value moves it. Reaching 100%
+  does not auto-complete a goal; status stays a human decision.
+  `GET /goals/quarter?quarter=&date=` is the quarterly view: that
+  quarter's goals with progress bars data, counts by status,
+  average progress over active goals that have key results
+  (`null` when none do), key results at target, and calendar time
+  elapsed in the quarter as context — labelled a calendar fact,
+  not a judgement, and **no reminder/notification is sent**.
+  Goals are not yet part of export/import — roadmap.
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
@@ -239,7 +268,8 @@ documents every update in
   (add note/task, your-memory list, search with scores, plan,
   approve/reject, reminders, focus timer with browser countdown,
   weekly review, knowledge graph, habits with check-in/streaks,
-  daily journal with mood/energy trend,
+  daily journal with mood/energy trend, quarterly goals with
+  key-result progress bars and inline current-value updates,
   mark-done with
   next-occurrence feedback, export download + import preview/apply)
   with no
@@ -287,6 +317,7 @@ Layering: `app/main.py` (routes) → `app/store.py` (SQLite),
 `app/focus.py` (focus-session counting rules + stats),
 `app/habits.py` (habit streak/weekly-completion rules),
 `app/journal.py` (journal trend/correlation rules),
+`app/goals.py` (goal/key-result progress + quarterly view rules),
 `app/portability.py` (export/import),
 `app/models.py` (schemas).
 
@@ -327,9 +358,12 @@ Then open <http://localhost:8000/> and:
 1. **Search** `spring boot` — seeded notes/tasks come back ranked
    with scores.
 2. **Check Today's plan, Reminders, Focus session, Habits, Daily
-   journal, Weekly review and the Knowledge graph** — the seeded
+   journal, Goals this quarter, Weekly review and the Knowledge graph** — the seeded
    DSA habit has a streak at risk today; check in to extend it.
-   The seeded journal week (labelled demo entries, today left
+   The seeded demo goal shows weighted key-result progress
+   (40%) with a linked task and habit as evidence; update a key
+   result's current value and watch the percentage move. The
+   seeded journal week (labelled demo entries, today left
    blank) shows the mood/energy trend card; write today's entry
    to see it update. Start a 1-minute
    focus session on a
@@ -384,6 +418,13 @@ a seeded local run, regenerated as the UI changes.
 | POST / GET | `/journal?limit=` | Save a day's entry (one per date, re-save updates; mood/energy 1–5 or blank) / list recent entries |
 | GET | `/journal/trend?date=&weeks=` | Weekly mood/energy averages + descriptive correlations with recorded focus minutes and habit check-ins (r withheld below 5 paired days; not causation) |
 | GET / DELETE | `/journal/{date}` | One day's entry / delete it |
+| POST / GET | `/goals?quarter=&status=` | Create (quarter defaults to current) / list goals with key-result progress (null with no KRs) |
+| GET | `/goals/quarter?quarter=&date=` | Quarterly view: goals, status/progress summary, quarter time elapsed as context (read-only) |
+| GET / PATCH / DELETE | `/goals/{id}` | One goal / rename, move quarter, complete-abandon-reopen / delete with KRs + links |
+| POST | `/goals/{id}/key-results` | Add a key result (start/current/target/unit/weight; target == start is 422) |
+| PATCH / DELETE | `/goals/{id}/key-results/{kr_id}` | Update a key result (typically current_value) / delete it |
+| POST | `/goals/{id}/links` | Link a task/habit as evidence (duplicate 409; never changes progress %) |
+| DELETE | `/goals/{id}/links/{kind}/{ref_id}` | Unlink a task/habit |
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
@@ -414,6 +455,13 @@ curl localhost:8000/habits
 curl -X POST localhost:8000/journal -H 'content-type: application/json' \
   -d '{"mood":4,"energy":3,"gratitude":["family call"],"wins":["finished SQL revision"],"tomorrow_focus":"Apply to two backend roles"}'
 curl 'localhost:8000/journal/trend?weeks=4'
+curl -X POST localhost:8000/goals -H 'content-type: application/json' \
+  -d '{"title":"Land a backend role","quarter":"2027-Q1"}'
+curl -X POST localhost:8000/goals/1/key-results -H 'content-type: application/json' \
+  -d '{"title":"Tailored applications sent","unit":"applications","current_value":18,"target_value":40,"weight":2}'
+curl -X PATCH localhost:8000/goals/1/key-results/1 -H 'content-type: application/json' \
+  -d '{"current_value":22}'
+curl 'localhost:8000/goals/quarter?quarter=2027-Q1'
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
   -d '{"goal":"Apply for backend job roles"}'
 curl -X POST localhost:8000/approvals/1/approve
@@ -430,6 +478,12 @@ pytest -q
 ```
 
 Covers note/task CRUD and delete, status pipeline + filtering,
+goals/OKRs (CRUD with null progress before key results,
+weighted/capped KR progress incl. decreasing metrics and
+overshoot, target==start 422, 100% not auto-completing, task/habit
+links as evidence that never moves the percentage, quarterly view
+summary/time-elapsed/date resolution/empty-quarter null average,
+pre-goals database gaining the tables, UI markers),
 journal (save/upsert-same-date/validation/future-422/delete,
 weekly mood/energy averages with missing days excluded,
 correlations with recorded focus minutes and habit check-ins,

@@ -311,6 +311,35 @@
       <ul id="journal-list" aria-live="polite"></ul>
     </section>
 
+
+    <section class="card wide">
+      <div class="row"><h2><span class="ic violet" aria-hidden="true">◎</span>Goals this quarter</h2>
+      <button type="button" class="secondary" id="refresh-goals">Refresh</button></div>
+      <p class="hint">Quarterly objectives with measurable key results. Progress is the weighted average of key results — (current − start) ÷ (target − start), capped at 0–100%. A goal with no key results shows no percentage rather than a fake 0%. Linked tasks/habits are evidence beside the goal; they never move the percentage. Reaching 100% does not auto-complete a goal.</p>
+      <form id="goal-form">
+        <label for="goal-title">New goal</label>
+        <input id="goal-title" required maxlength="200" placeholder="Land a backend role">
+        <label for="goal-quarter">Quarter (blank = current)</label>
+        <input id="goal-quarter" maxlength="7" placeholder="2027-Q1" pattern="[0-9]{4}-[Qq][1-4]">
+        <button type="submit">Add goal</button>
+      </form>
+      <form id="kr-form">
+        <label for="kr-goal">Add a key result to</label>
+        <select id="kr-goal"></select>
+        <label for="kr-title">Key result</label>
+        <input id="kr-title" required maxlength="200" placeholder="Tailored applications sent">
+        <label for="kr-current">Current</label>
+        <input id="kr-current" type="number" step="any" value="0">
+        <label for="kr-target">Target</label>
+        <input id="kr-target" type="number" step="any" required>
+        <label for="kr-unit">Unit</label>
+        <input id="kr-unit" maxlength="50" placeholder="applications">
+        <button type="submit">Add key result</button>
+      </form>
+      <p class="meta" id="goals-quarter" aria-live="polite"></p>
+      <ul id="goals-list" aria-live="polite"></ul>
+    </section>
+
     <section class="card wide">
       <div class="row"><h2><span class="ic violet" aria-hidden="true">▤</span>Weekly review</h2>
       <button type="button" class="secondary" id="refresh-weekly">Refresh</button></div>
@@ -1100,6 +1129,109 @@ document.getElementById("journal-form").addEventListener("submit", async (e)=>{
   }catch(err){ setStatus(String(err)); }
 });
 
+async function loadGoals(){
+  const listEl = document.getElementById("goals-list");
+  try{
+    const data = await api("/goals/quarter?date="+localToday());
+    const sm = data.summary;
+    document.getElementById("goals-quarter").textContent =
+      data.quarter+" ("+data.quarter_start+" to "+data.quarter_end+") · "+
+      data.time_elapsed_percent+"% of the quarter elapsed ("+
+      data.days_remaining+" day(s) left) · "+sm.active+" active goal(s)"+
+      (sm.average_active_progress_percent===null ? "" :
+        " · average active progress "+sm.average_active_progress_percent+"%")+
+      " · "+sm.key_results_reached+"/"+sm.key_results_total+
+      " key result(s) at target. Time elapsed is context, not a judgement.";
+    const select = document.getElementById("kr-goal");
+    const keep = select.value;
+    select.replaceChildren();
+    data.goals.forEach(g=>{
+      const opt = document.createElement("option");
+      opt.value = g.id; opt.textContent = g.title;
+      select.appendChild(opt);
+    });
+    if(keep) select.value = keep;
+    listEl.replaceChildren();
+    if(!data.goals.length) listEl.appendChild(emptyState("No goals this quarter yet. Add one above or run the demo seed."));
+    data.goals.forEach(g=>{
+      const meta = g.status+" · "+(g.progress_percent===null
+        ? "no key results yet — no percentage claimed"
+        : g.progress_percent+"% ("+g.key_results_reached+"/"+
+          g.key_results_total+" key results at target)")+
+        (g.linked_tasks_total ? " · linked tasks "+g.linked_tasks_done+
+          "/"+g.linked_tasks_total+" done" : "")+
+        (g.linked_habits.length ? " · linked habits: "+
+          g.linked_habits.map(h=>h.name+" "+h.this_week_checkins+"/"+
+            h.target_per_week+" this week").join(", ") : "");
+      const li = card(g.title, meta);
+      if(g.progress_percent!==null){
+        const bar = el("div","bar");
+        bar.setAttribute("role","img");
+        bar.setAttribute("aria-label","Goal progress "+g.progress_percent+"%");
+        const fill = document.createElement("div");
+        fill.style.width = g.progress_percent+"%";
+        bar.appendChild(fill);
+        li.appendChild(bar);
+      }
+      g.key_results.forEach(kr=>{
+        const row = el("div","actions");
+        row.appendChild(el("span","meta",
+          kr.title+": "+kr.current_value+" / "+kr.target_value+
+          (kr.unit ? " "+kr.unit : "")+" ("+kr.progress_percent+"%)"));
+        const input = document.createElement("input");
+        input.type = "number"; input.step = "any";
+        input.value = kr.current_value;
+        input.setAttribute("aria-label","New current value for "+kr.title);
+        input.style.maxWidth = "7rem";
+        const btn = el("button","secondary","Update");
+        btn.type = "button";
+        btn.addEventListener("click", async ()=>{
+          try{
+            await api("/goals/"+g.id+"/key-results/"+kr.id,
+              {method:"PATCH",
+               body:JSON.stringify({current_value:Number(input.value)})});
+            setStatus("Key result updated: "+kr.title+".");
+            loadGoals();
+          }catch(err){ setStatus(String(err)); }
+        });
+        row.appendChild(input); row.appendChild(btn);
+        li.appendChild(row);
+      });
+      listEl.appendChild(li);
+    });
+  }catch(err){ setStatus(String(err)); }
+}
+document.getElementById("refresh-goals").addEventListener("click", loadGoals);
+document.getElementById("goal-form").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const title = document.getElementById("goal-title").value.trim();
+  const quarter = document.getElementById("goal-quarter").value.trim();
+  try{
+    await api("/goals",{method:"POST", body:JSON.stringify(
+      {title:title, quarter:quarter || null})});
+    document.getElementById("goal-title").value = "";
+    setStatus("Goal added: "+title+". Add a key result to start measuring it.");
+    loadGoals();
+  }catch(err){ setStatus(String(err)); }
+});
+document.getElementById("kr-form").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const goalId = document.getElementById("kr-goal").value;
+  if(!goalId){ setStatus("Add a goal first, then a key result."); return; }
+  try{
+    await api("/goals/"+goalId+"/key-results",{method:"POST",
+      body:JSON.stringify({
+        title:document.getElementById("kr-title").value.trim(),
+        current_value:Number(document.getElementById("kr-current").value || 0),
+        target_value:Number(document.getElementById("kr-target").value),
+        unit:document.getElementById("kr-unit").value.trim()})});
+    document.getElementById("kr-title").value = "";
+    setStatus("Key result added.");
+    loadGoals();
+  }catch(err){ setStatus(String(err)); }
+});
+
+
 async function readImportFile(){
   const input = document.getElementById("import-file");
   if(!input.files || !input.files.length) throw new Error("Choose an export file first.");
@@ -1145,6 +1277,7 @@ loadReminders();
 loadFocus();
 loadHabits();
 loadJournal();
+loadGoals();
 loadWeekly();
 loadGraph();
 </script>
