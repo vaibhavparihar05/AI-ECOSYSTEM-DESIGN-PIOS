@@ -1,9 +1,9 @@
 """Request/response schemas for the PIOS slice API."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -165,4 +165,146 @@ class DailyPlanResponse(BaseModel):
     warnings: list[PlanWarning]
     summary: DailyPlanSummary
     approvals: ApprovalSummary
+    note: str
+
+
+# -- export / import -----------------------------------------------------
+# Portability format v1: a plain JSON snapshot of the local store so the
+# user can back up or move their memory between machines. Ids in an
+# export are informational only; import always assigns fresh ids
+# (remap) and never overwrites existing rows.
+
+EXPORT_SCHEMA_VERSION = 1
+MAX_IMPORT_ITEMS = 5000
+
+
+def _clean_created_at(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    # Raises ValueError (-> 422) on anything that is not ISO-8601.
+    datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return value
+
+
+class ExportNote(BaseModel):
+    id: int
+    title: str
+    body: str
+    tags: list[str]
+    created_at: str
+
+
+class ExportTask(BaseModel):
+    id: int
+    title: str
+    detail: str
+    status: TaskStatus
+    due_date: Optional[str]
+    tags: list[str]
+    created_at: str
+
+
+class ExportApproval(BaseModel):
+    id: int
+    goal: str
+    action: str
+    rationale: str
+    status: str  # pending | approved | rejected
+    created_at: str
+
+
+class ExportPayload(BaseModel):
+    schema_version: int = EXPORT_SCHEMA_VERSION
+    exported_at: str
+    notes: list[ExportNote]
+    tasks: list[ExportTask]
+    approvals: list[ExportApproval]
+
+
+class ImportNote(BaseModel):
+    id: Optional[int] = None  # ignored on import; fresh id assigned
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=20000)
+    tags: list[str] = Field(default_factory=list, max_length=20)
+    created_at: Optional[str] = None
+
+    _title = field_validator("title")(_clean_title)
+    _tags = field_validator("tags")(_clean_tags)
+    _created = field_validator("created_at")(_clean_created_at)
+
+
+class ImportTask(BaseModel):
+    id: Optional[int] = None  # ignored on import; fresh id assigned
+    title: str = Field(min_length=1, max_length=200)
+    detail: str = Field(default="", max_length=5000)
+    status: TaskStatus = TaskStatus.todo
+    due_date: Optional[date] = None
+    tags: list[str] = Field(default_factory=list, max_length=20)
+    created_at: Optional[str] = None
+
+    _title = field_validator("title")(_clean_title)
+    _tags = field_validator("tags")(_clean_tags)
+    _created = field_validator("created_at")(_clean_created_at)
+
+
+class ImportApproval(BaseModel):
+    id: Optional[int] = None  # ignored on import; fresh id assigned
+    goal: str = Field(min_length=1, max_length=500)
+    action: str = Field(min_length=1, max_length=2000)
+    rationale: str = Field(default="", max_length=2000)
+    # Only "pending" approvals are imported (as pending). Decided ones
+    # are reported as skipped: importing them would either fabricate a
+    # human decision on this machine or resurrect a rejected proposal.
+    status: Literal["pending", "approved", "rejected"] = "pending"
+    created_at: Optional[str] = None
+
+    _goal = field_validator("goal")(_clean_title)
+    _action = field_validator("action")(_clean_title)
+    _created = field_validator("created_at")(_clean_created_at)
+
+
+class ImportPayload(BaseModel):
+    schema_version: int
+    exported_at: Optional[str] = None
+    notes: list[ImportNote] = Field(default_factory=list,
+                                     max_length=MAX_IMPORT_ITEMS)
+    tasks: list[ImportTask] = Field(default_factory=list,
+                                     max_length=MAX_IMPORT_ITEMS)
+    approvals: list[ImportApproval] = Field(default_factory=list,
+                                             max_length=MAX_IMPORT_ITEMS)
+
+    @field_validator("schema_version")
+    @classmethod
+    def _supported_version(cls, value: int) -> int:
+        if value != EXPORT_SCHEMA_VERSION:
+            raise ValueError(
+                f"unsupported schema_version {value}; "
+                f"this build reads version {EXPORT_SCHEMA_VERSION}")
+        return value
+
+
+class ImportCounts(BaseModel):
+    received: int
+    imported: int
+    skipped_duplicates: int
+    skipped_non_pending: int = 0  # approvals only
+
+
+class ImportConflict(BaseModel):
+    kind: str  # note | task | approval
+    title: str
+    reason: str  # duplicate | non_pending_approval
+
+
+class ImportResult(BaseModel):
+    dry_run: bool
+    schema_version: int
+    notes: ImportCounts
+    tasks: ImportCounts
+    approvals: ImportCounts
+    conflicts: list[ImportConflict]
+    conflicts_truncated: bool = False
     note: str

@@ -200,6 +200,21 @@
       <p class="hint">You are always the final decision-maker. Nothing runs without your yes.</p>
       <ul id="approvals" aria-live="polite"></ul>
     </section>
+
+    <section class="card wide">
+      <div class="row"><h2><span class="ic teal" aria-hidden="true">⇅</span>Export / import your data</h2></div>
+      <p class="hint">Download everything (notes, tasks, approvals) as one JSON file, or import a previous export. Import never overwrites what is here: duplicates are skipped and only pending approvals come back, still pending. Preview first — it writes nothing.</p>
+      <div class="row">
+        <button type="button" id="export-btn">Download export</button>
+      </div>
+      <label for="import-file">Import file (JSON export)</label>
+      <input type="file" id="import-file" accept="application/json,.json">
+      <div class="row">
+        <button type="button" class="secondary" id="import-preview">Preview import</button>
+        <button type="button" id="import-apply">Import</button>
+      </div>
+      <p class="meta" id="import-result" aria-live="polite"></p>
+    </section>
   </div>
 
   <footer>
@@ -381,6 +396,45 @@ async function loadMemory(){
   }catch(err){ setStatus(String(err)); }
 }
 document.getElementById("refresh-memory").addEventListener("click", loadMemory);
+
+async function readImportFile(){
+  const input = document.getElementById("import-file");
+  if(!input.files || !input.files.length) throw new Error("Choose an export file first.");
+  return JSON.parse(await input.files[0].text());
+}
+function importSummary(r){
+  const part = (label,c)=>label+" "+c.imported+"/"+c.received+" imported"+
+    (c.skipped_duplicates ? ", "+c.skipped_duplicates+" duplicate(s) skipped" : "")+
+    (c.skipped_non_pending ? ", "+c.skipped_non_pending+" decided approval(s) skipped" : "");
+  return (r.dry_run ? "Preview only — nothing written. " : "Done. ")+
+    part("Notes",r.notes)+"; "+part("tasks",r.tasks)+"; "+part("approvals",r.approvals)+".";
+}
+async function runImport(dryRun){
+  const out = document.getElementById("import-result");
+  try{
+    const payload = await readImportFile();
+    const r = await api("/import"+(dryRun?"?dry_run=true":""),
+      {method:"POST",body:JSON.stringify(payload)});
+    out.textContent = importSummary(r);
+    setStatus(r.dry_run ? "Import preview ready — nothing written yet." : "Import applied.");
+    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); }
+  }catch(err){ out.textContent = String(err); setStatus(String(err)); }
+}
+document.getElementById("export-btn").addEventListener("click", async ()=>{
+  try{
+    const res = await fetch("/export");
+    if(!res.ok) throw new Error("/export failed: "+res.status);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "pios-export.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setStatus("Export downloaded — keep it somewhere safe, it is your whole memory.");
+  }catch(err){ setStatus(String(err)); }
+});
+document.getElementById("import-preview").addEventListener("click", ()=>runImport(true));
+document.getElementById("import-apply").addEventListener("click", ()=>runImport(false));
 loadMemory();
 loadApprovals();
 loadToday();

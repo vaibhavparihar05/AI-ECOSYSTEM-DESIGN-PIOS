@@ -369,3 +369,161 @@ def test_task_tags_roundtrip_and_score_units():
     doing = score_task({"status": "doing", "due_date": "2026-12-28"}, today)
     todo = score_task({"status": "todo", "due_date": "2026-12-28"}, today)
     assert doing["priority_score"] > todo["priority_score"]
+
+
+def _seed_export_source(client):
+    client.post("/notes", json={"title": "Spring Boot notes",
+                                "body": "JWT auth with BCrypt",
+                                "tags": ["java"]})
+    client.post("/tasks", json={"title": "Apply to backend roles",
+                                "detail": "Pune first", "status": "doing",
+                                "due_date": "2026-12-29", "tags": ["career"]})
+    proposals = client.post(
+        "/plan", json={"goal": "Apply for backend job roles"}
+    ).json()["proposals"]
+    client.post(f"/approvals/{proposals[0]['id']}/approve")
+    return proposals
+
+
+def test_export_shape_and_download_header(client):
+    _seed_export_source(client)
+    r = client.get("/export")
+    assert r.status_code == 200
+    assert "attachment" in r.headers["content-disposition"]
+    assert "pios-export-" in r.headers["content-disposition"]
+    data = r.json()
+    assert data["schema_version"] == 1
+    assert data["exported_at"]
+    assert [n["title"] for n in data["notes"]] == ["Spring Boot notes"]
+    assert data["tasks"][0]["status"] == "doing"
+    assert data["tasks"][0]["due_date"] == "2026-12-29"
+    assert {a["status"] for a in data["approvals"]} == {"pending", "approved"}
+
+
+def test_export_import_round_trip_into_fresh_store(client, tmp_path):
+    proposals = _seed_export_source(client)
+    exported = client.get("/export").json()
+
+    fresh_app = create_app(Store(str(tmp_path / "fresh.db")))
+    with TestClient(fresh_app) as fresh:
+        r = fresh.post("/import", json=exported)
+        assert r.status_code == 200
+        result = r.json()
+        assert result["dry_run"] is False
+        assert result["notes"] == {"received": 1, "imported": 1,
+                                    "skipped_duplicates": 0,
+                                    "skipped_non_pending": 0}
+        assert result["tasks"]["imported"] == 1
+        # Only pending approvals import, as pending; the approved one is
+        # skipped rather than fabricating a decision on the new machine.
+        assert result["approvals"]["imported"] == len(proposals) - 1
+        assert result["approvals"]["skipped_non_pending"] == 1
+        assert any(c["reason"] == "non_pending_approval"
+                   for c in result["conflicts"])
+
+        notes = fresh.get("/notes").json()
+        assert notes[0]["title"] == "Spring Boot notes"
+        assert notes[0]["body"] == "JWT auth with BCrypt"
+        assert notes[0]["tags"] == ["java"]
+        assert notes[0]["created_at"] == exported["notes"][0]["created_at"]
+        tasks = fresh.get("/tasks").json()
+        assert tasks[0]["status"] == "doing"
+        assert tasks[0]["due_date"] == "2026-12-29"
+        assert tasks[0]["tags"] == ["career"]
+        approvals = fresh.get("/approvals").json()
+        assert approvals and all(a["status"] == "pending" for a in approvals)
+
+
+def test_import_dry_run_writes_nothing(client):
+    _seed_export_source(client)
+    exported = client.get("/export").json()
+    before = (len(client.get("/notes").json()),
+              len(client.get("/tasks").json()),
+              len(client.get("/approvals").json()))
+
+    # Dry-run against the same store: everything is a duplicate or
+    # decided, and the counts say so without writing.
+    r = client.post("/import", params={"dry_run": "true"}, json=exported)
+    assert r.status_code == 200
+    result = r.json()
+    assert result["dry_run"] is True
+    assert result["notes"]["imported"] == 0
+    assert result["notes"]["skipped_duplicates"] == 1
+    assert result["tasks"]["skipped_duplicates"] == 1
+    assert result["approvals"]["imported"] == 0
+    assert "nothing was written" in result["note"]
+    after = (len(client.get("/notes").json()),
+             len(client.get("/tasks").json()),
+             len(client.get("/approvals").json()))
+    assert after == before
+
+
+def test_import_dedupes_and_never_overwrites(client):
+    client.post("/notes", json={"title": "Keep me", "body": "original"})
+    existing = client.get("/notes").json()[0]
+    payload = {
+        "schema_version": 1,
+        "notes": [
+            # Same title + created_at as the existing row, different
+            # body: duplicate, original must survive untouched.
+            {"title": "Keep me", "body": "OVERWRITTEN",
+             "created_at": existing["created_at"]},
+            {"title": "Brand new", "body": "fresh",
+             "created_at": "2026-12-01T10:00:00+00:00"},
+            # Duplicate within the payload itself.
+            {"title": "Brand new", "body": "fresh again",
+             "created_at": "2026-12-01T10:00:00+00:00"},
+        ],
+        "tasks": [], "approvals": [],
+    }
+    result = client.post("/import", json=payload).json()
+    assert result["notes"]["imported"] == 1
+    assert result["notes"]["skipped_duplicates"] == 2
+    notes = {n["title"]: n for n in client.get("/notes").json()}
+    assert notes["Keep me"]["body"] == "original"
+    assert notes["Brand new"]["body"] == "fresh"
+    # Re-importing the same payload imports nothing new.
+    again = client.post("/import", json=payload).json()
+    assert again["notes"]["imported"] == 0
+    assert len(client.get("/notes").json()) == 2
+
+
+def test_import_rejects_invalid_payloads(client):
+    # Unsupported schema version.
+    r = client.post("/import", json={"schema_version": 999, "notes": []})
+    assert r.status_code == 422
+    # Missing schema version.
+    assert client.post("/import", json={"notes": []}).status_code == 422
+    # Malformed items: blank title, bad task status, bad timestamp,
+    # unknown approval status.
+    bad_payloads = [
+        {"schema_version": 1, "notes": [{"title": "   "}]},
+        {"schema_version": 1, "tasks": [{"title": "x", "status": "bogus"}]},
+        {"schema_version": 1,
+         "notes": [{"title": "x", "created_at": "not-a-date"}]},
+        {"schema_version": 1, "approvals": [
+            {"goal": "g", "action": "a", "status": "executed"}]},
+        {"schema_version": 1, "tasks": [{"title": "x",
+                                         "due_date": "29-12-2026"}]},
+    ]
+    for payload in bad_payloads:
+        assert client.post("/import", json=payload).status_code == 422
+    # Not JSON at all.
+    r = client.post("/import", content=b"not json",
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 422
+    # Nothing from the rejected payloads landed.
+    assert client.get("/notes").json() == []
+    assert client.get("/tasks").json() == []
+    assert client.get("/approvals").json() == []
+    # An empty-but-valid snapshot is a clean no-op.
+    r = client.post("/import", json={"schema_version": 1})
+    assert r.status_code == 200
+    assert r.json()["notes"]["received"] == 0
+
+
+def test_ui_has_export_import_controls(client):
+    r = client.get("/")
+    assert "Export / import your data" in r.text
+    assert "Download export" in r.text
+    assert "Preview import" in r.text

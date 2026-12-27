@@ -60,10 +60,11 @@ class Store:
         self._conn.commit()
 
     # -- notes ---------------------------------------------------------
-    def add_note(self, title: str, body: str, tags: list[str]) -> dict:
+    def add_note(self, title: str, body: str, tags: list[str],
+                 created_at: str | None = None) -> dict:
         cur = self._conn.execute(
             "INSERT INTO notes(title, body, tags, created_at) VALUES (?,?,?,?)",
-            (title, body, json.dumps(tags), _now()),
+            (title, body, json.dumps(tags), created_at or _now()),
         )
         self._conn.commit()
         return self.get_note(cur.lastrowid)
@@ -90,11 +91,13 @@ class Store:
 
     # -- tasks ---------------------------------------------------------
     def add_task(self, title: str, detail: str, status: str,
-                 due_date: str | None, tags: list[str] | None = None) -> dict:
+                 due_date: str | None, tags: list[str] | None = None,
+                 created_at: str | None = None) -> dict:
         cur = self._conn.execute(
             "INSERT INTO tasks(title, detail, status, due_date, tags, created_at) "
             "VALUES (?,?,?,?,?,?)",
-            (title, detail, status, due_date, json.dumps(tags or []), _now()),
+            (title, detail, status, due_date, json.dumps(tags or []),
+             created_at or _now()),
         )
         self._conn.commit()
         return self.get_task(cur.lastrowid)
@@ -132,11 +135,12 @@ class Store:
         return cur.rowcount > 0
 
     # -- approvals -----------------------------------------------------
-    def add_approval(self, goal: str, action: str, rationale: str) -> dict:
+    def add_approval(self, goal: str, action: str, rationale: str,
+                     created_at: str | None = None) -> dict:
         cur = self._conn.execute(
             "INSERT INTO approvals(goal, action, rationale, status, created_at) "
             "VALUES (?,?,?,'pending',?)",
-            (goal, action, rationale, _now()),
+            (goal, action, rationale, created_at or _now()),
         )
         self._conn.commit()
         return self.get_approval(cur.lastrowid)
@@ -166,3 +170,37 @@ class Store:
         if cur.rowcount:
             return self.get_approval(approval_id)
         return None  # missing or already decided
+
+    # -- bulk import -----------------------------------------------------
+    def import_batch(self, notes: list[dict], tasks: list[dict],
+                     approvals: list[dict]) -> None:
+        """Insert imported rows in one transaction (all or nothing).
+
+        Rows arrive pre-validated and de-duplicated (see
+        app/portability.py); fresh ids are assigned here, existing rows
+        are never touched, and approvals land as 'pending' only.
+        """
+        try:
+            self._conn.executemany(
+                "INSERT INTO notes(title, body, tags, created_at) "
+                "VALUES (?,?,?,?)",
+                [(n["title"], n["body"], json.dumps(n["tags"]),
+                  n["created_at"] or _now()) for n in notes],
+            )
+            self._conn.executemany(
+                "INSERT INTO tasks(title, detail, status, due_date, tags, "
+                "created_at) VALUES (?,?,?,?,?,?)",
+                [(t["title"], t["detail"], t["status"], t["due_date"],
+                  json.dumps(t["tags"]), t["created_at"] or _now())
+                 for t in tasks],
+            )
+            self._conn.executemany(
+                "INSERT INTO approvals(goal, action, rationale, status, "
+                "created_at) VALUES (?,?,?,'pending',?)",
+                [(a["goal"], a["action"], a["rationale"],
+                  a["created_at"] or _now()) for a in approvals],
+            )
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise

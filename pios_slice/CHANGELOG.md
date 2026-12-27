@@ -4,6 +4,43 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-27 — Export/import: JSON snapshot, dry-run preview, no-overwrite import
+
+- **Commit:** recorded after push.
+- **What:** `GET /export` downloads the whole local store (notes,
+  tasks, approvals, oldest first) as one JSON snapshot with
+  `schema_version: 1` and `exported_at`, served as a file download.
+  `POST /import` takes that snapshot back: full schema validation
+  first (unsupported version or malformed items → 422, nothing
+  written), then a single-transaction insert with fresh ids (export
+  ids are informational only). Existing rows are never overwritten
+  or deleted; duplicates — title + `created_at` for notes/tasks,
+  goal + action + `created_at` for approvals, including duplicates
+  within the payload — are skipped and returned as conflicts with
+  per-kind received/imported/skipped counts. Only pending approvals
+  import, as pending; decided approvals are skipped and reported.
+  `?dry_run=true` computes the identical report and writes nothing.
+  Demo UI gained an "Export / import your data" card: download
+  export, choose a file, preview import, then import. Logic in new
+  `app/portability.py`; schemas in `app/models.py`; one-transaction
+  `Store.import_batch`.
+- **Why:** Local-first only works if the user owns their data —
+  backup and moving machines must not mean copying a SQLite file by
+  hand or trusting a cloud sync.
+- **Honest label:** plain unencrypted JSON (README warns to store it
+  privately); no auth, as with the rest of this single-user local
+  demo. Decided approvals deliberately do not transfer: importing a
+  decision would fabricate a human decision on the new machine, and
+  reviving a rejected proposal as pending would undo one.
+- **Tests/CI:** 25 pytest tests passed locally (19 existing + 6 new:
+  export shape/download header, round-trip into a fresh store with
+  pending-only approvals, dry-run writing nothing, de-duplication
+  with no overwrite and idempotent re-import, invalid-payload 422s
+  including non-JSON, UI export/import controls). CI recorded after
+  push.
+- **Next:** Transformer embeddings behind `rank()`; demo GIF;
+  live-demo hosting decision.
+
 ## 2026-12-27 — Daily plan: priority scoring, overload warnings, approval summary
 
 - **Commit:** recorded after push.

@@ -77,11 +77,26 @@ documents every update in
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
-- **Local-first storage:** SQLite via the Python standard library.
-  Zero external services; your data stays in one local file.
+- **Export / import:** `GET /export` downloads the whole store
+  (notes, tasks, approvals) as one schema-versioned JSON snapshot
+  (`schema_version: 1`, `exported_at`) for backup or moving machines.
+  `POST /import` validates the snapshot first (bad version or
+  malformed items → 422, nothing written), then inserts in one
+  transaction with fresh ids. It **never overwrites existing rows**:
+  duplicates — same title + `created_at` for notes/tasks, same
+  goal + action + `created_at` for approvals, including duplicates
+  inside the payload — are skipped and reported as conflicts. Only
+  **pending** approvals import, and they import as pending; decided
+  (approved/rejected) approvals are skipped and reported, because
+  importing a decision would fabricate a human decision on the new
+  machine and reviving a rejected proposal would undo one.
+  `POST /import?dry_run=true` returns the exact counts/conflicts
+  while writing nothing, so you can preview first (the demo UI does
+  preview → import).
 - **Demo UI:** `GET /` serves a single-page vanilla-JS interface
   (add note/task, your-memory list, search with scores, plan,
-  approve/reject) with no external assets — everything stays local.
+  approve/reject, export download + import preview/apply) with no
+  external assets — everything stays local.
 
 ## Why this exists / what it proves
 
@@ -119,6 +134,7 @@ flowchart LR
 
 Layering: `app/main.py` (routes) → `app/store.py` (SQLite),
 `app/search.py` (ranking), `app/planner.py` (proposals),
+`app/portability.py` (export/import),
 `app/models.py` (schemas).
 
 ## Quick start
@@ -190,6 +206,8 @@ a seeded local run, regenerated as the UI changes.
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
+| GET | `/export` | Download whole store as JSON snapshot (schema v1) |
+| POST | `/import?dry_run=` | Import a snapshot; never overwrites, duplicates skipped, pending approvals only; `dry_run=true` previews |
 
 ```bash
 curl -X POST localhost:8000/notes -H 'content-type: application/json' \
@@ -201,6 +219,9 @@ curl 'localhost:8000/plan/today'
 curl -X POST localhost:8000/plan -H 'content-type: application/json' \
   -d '{"goal":"Apply for backend job roles"}'
 curl -X POST localhost:8000/approvals/1/approve
+curl -OJ localhost:8000/export
+curl -X POST 'localhost:8000/import?dry_run=true' -H 'content-type: application/json' \
+  --data-binary @pios-export-20261227-120000.json
 ```
 
 ## Tests
@@ -214,7 +235,11 @@ Covers note/task CRUD and delete, status pipeline + filtering, search
 ranking (hybrid lexical, LSA synonym matching from co-occurrence,
 score-breakdown arithmetic, small-corpus fallback), daily-plan scoring
 order/breakdown/reasons, overload + WIP warnings, empty plan and
-approval-queue summary, planner creating pending-only proposals (and no auto-created
+approval-queue summary, export shape/download header, export→import
+round-trip into a fresh store (pending approvals only), dry-run
+writing nothing, import de-duplication with no overwrite of existing
+rows, invalid-payload 422s (schema version, malformed items, non-JSON),
+planner creating pending-only proposals (and no auto-created
 tasks), the approve/reject flow including double-decision conflicts,
 the demo UI route, demo seeding counts/idempotence, input validation
 (blank titles, bad due dates, blank search), 404s, and security
@@ -226,6 +251,9 @@ headers.
   the machine and there are no external calls by default.
 - Delete endpoints exist for notes and tasks; deleting the DB file
   removes everything.
+- An export file contains your whole memory in plain JSON — treat it
+  like the database file and store it somewhere private. Import only
+  files you trust; there is no auth on this local demo.
 - **Email, calendar and GitHub are NOT connected.** Before any
   connector is added, PIOS requires explicit consent gates: per-source
   opt-in, read-only first, scoped permissions, visible audit log of

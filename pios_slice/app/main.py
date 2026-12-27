@@ -3,20 +3,21 @@
 Status: in progress. Local-first demo slice of the PIOS vision:
 notes/tasks memory, hybrid lexical + local LSA-embedding search,
 rule-based planner whose proposals
-wait for human approval. No external calls, no connectors, no execution.
+wait for human approval, JSON export/import for backup/portability. No external calls, no connectors, no execution.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
-from . import planner
+from . import planner, portability
 from .models import (
-    ApprovalOut, DailyPlanResponse, NoteCreate, NoteOut, PlanRequest,
-    PlanResponse, SearchHit, TaskCreate, TaskOut, TaskStatus, TaskUpdate,
+    ApprovalOut, DailyPlanResponse, ExportPayload, ImportPayload,
+    ImportResult, NoteCreate, NoteOut, PlanRequest, PlanResponse,
+    SearchHit, TaskCreate, TaskOut, TaskStatus, TaskUpdate,
 )
 from .search import rank
 from .store import Store
@@ -146,6 +147,26 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.post("/approvals/{approval_id}/reject", response_model=ApprovalOut)
     def reject(approval_id: int) -> dict:
         return _decide(approval_id, "rejected")
+
+    # -- export / import -------------------------------------------------
+    @app.get("/export", response_model=ExportPayload)
+    def export_data() -> JSONResponse:
+        """Download the whole local store as one JSON snapshot."""
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        return JSONResponse(
+            portability.build_export(db()),
+            headers={"Content-Disposition":
+                     f'attachment; filename="pios-export-{stamp}.json"'},
+        )
+
+    @app.post("/import", response_model=ImportResult)
+    def import_data(payload: ImportPayload,
+                    dry_run: bool = Query(default=False)) -> dict:
+        """Import an export snapshot. Never overwrites existing rows;
+        duplicates are skipped, only pending approvals import (as
+        pending), and ?dry_run=true previews counts/conflicts while
+        writing nothing. Bad schema versions/items are 422."""
+        return portability.run_import(db(), payload, dry_run=dry_run)
 
     return app
 
