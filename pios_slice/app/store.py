@@ -576,10 +576,17 @@ class Store:
             (entry_date,)).fetchone()
         return self._journal_entry(row) if row else None
 
-    def list_journal_entries(self, limit: int = 30) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT * FROM journal_entries ORDER BY entry_date DESC "
-            "LIMIT ?", (limit,)).fetchall()
+    def list_journal_entries(self, limit: int | None = 30) -> list[dict]:
+        """Most recent entries first; ``limit=None`` returns all of
+        them (export needs the whole journal, not the recent page)."""
+        if limit is None:
+            rows = self._conn.execute(
+                "SELECT * FROM journal_entries "
+                "ORDER BY entry_date DESC").fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM journal_entries ORDER BY entry_date DESC "
+                "LIMIT ?", (limit,)).fetchall()
         return [self._journal_entry(r) for r in rows]
 
     def delete_journal_entry(self, entry_date: str) -> bool:
@@ -754,13 +761,28 @@ class Store:
 
     # -- bulk import -----------------------------------------------------
     def import_batch(self, notes: list[dict], tasks: list[dict],
-                     approvals: list[dict]) -> None:
+                     approvals: list[dict],
+                     habits: list[dict] | None = None,
+                     journal_entries: list[dict] | None = None,
+                     goals: list[dict] | None = None,
+                     focus_sessions: list[dict] | None = None) -> None:
         """Insert imported rows in one transaction (all or nothing).
 
         Rows arrive pre-validated and de-duplicated (see
         app/portability.py); fresh ids are assigned here, existing rows
-        are never touched, and approvals land as 'pending' only.
+        are never overwritten or deleted, and approvals land as
+        'pending' only. Habits/goals in the plan may carry an
+        ``existing_id`` (a duplicate matched to a row already here):
+        the row itself is not re-inserted, but its new check-ins /
+        key results / links are. Goal-link and focus task references
+        arrive as tokens — ``(kind, "existing", id)`` or
+        ``(kind, "new", plan_index)`` — resolved here to the fresh
+        ids assigned in this same transaction.
         """
+        habits = habits or []
+        journal_entries = journal_entries or []
+        goals = goals or []
+        focus_sessions = focus_sessions or []
         try:
             self._conn.executemany(
                 "INSERT INTO notes(title, body, tags, created_at) "
@@ -768,24 +790,117 @@ class Store:
                 [(n["title"], n["body"], json.dumps(n["tags"]),
                   n["created_at"] or _now()) for n in notes],
             )
-            self._conn.executemany(
-                "INSERT INTO tasks(title, detail, status, due_date, tags, "
-                "recurrence, created_at, completed_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                [(t["title"], t["detail"], t["status"], t["due_date"],
-                  json.dumps(t["tags"]), t.get("recurrence") or "none",
-                  t["created_at"] or _now(),
-                  # Only a done task may carry a completion date; an
-                  # older export without one stays unknown (NULL),
-                  # never stamped with the import date.
-                  t.get("completed_at") if t["status"] == "done" else None)
-                 for t in tasks],
-            )
+            new_task_ids: list[int] = []
+            for t in tasks:
+                cur = self._conn.execute(
+                    "INSERT INTO tasks(title, detail, status, due_date, "
+                    "tags, recurrence, created_at, completed_at) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (t["title"], t["detail"], t["status"], t["due_date"],
+                     json.dumps(t["tags"]),
+                     t.get("recurrence") or "none",
+                     t["created_at"] or _now(),
+                     # Only a done task may carry a completion date;
+                     # an older export without one stays unknown
+                     # (NULL), never stamped with the import date.
+                     t.get("completed_at")
+                     if t["status"] == "done" else None),
+                )
+                new_task_ids.append(cur.lastrowid)
             self._conn.executemany(
                 "INSERT INTO approvals(goal, action, rationale, status, "
                 "created_at) VALUES (?,?,?,'pending',?)",
                 [(a["goal"], a["action"], a["rationale"],
                   a["created_at"] or _now()) for a in approvals],
+            )
+            new_habit_ids: list[int] = []
+            for h in habits:
+                if h.get("existing_id") is not None:
+                    habit_id = h["existing_id"]
+                else:
+                    cur = self._conn.execute(
+                        "INSERT INTO habits(name, description, "
+                        "target_per_week, archived, created_at, "
+                        "archived_at) VALUES (?,?,?,?,?,?)",
+                        (h["name"], h["description"],
+                         h["target_per_week"],
+                         1 if h["archived"] else 0,
+                         h["created_at"] or _now(),
+                         # archived_at only ever describes an
+                         # archived habit; unknown stays NULL.
+                         h.get("archived_at") if h["archived"] else None),
+                    )
+                    habit_id = cur.lastrowid
+                new_habit_ids.append(habit_id)
+                self._conn.executemany(
+                    "INSERT INTO habit_checkins(habit_id, "
+                    "checkin_date, note, created_at) VALUES (?,?,?,?)",
+                    [(habit_id, c["checkin_date"], c["note"],
+                      c["created_at"] or _now())
+                     for c in h.get("checkins", [])],
+                )
+            self._conn.executemany(
+                "INSERT INTO journal_entries(entry_date, mood, energy, "
+                "gratitude, wins, tomorrow_focus, created_at, "
+                "updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                [(e["entry_date"], e["mood"], e["energy"],
+                  json.dumps(e["gratitude"]), json.dumps(e["wins"]),
+                  e["tomorrow_focus"],
+                  e["created_at"] or _now(),
+                  e.get("updated_at") or e["created_at"] or _now())
+                 for e in journal_entries],
+            )
+
+            def resolve(token) -> int:
+                _kind, where, value = token
+                if where == "existing":
+                    return value
+                return (new_task_ids if _kind == "task"
+                        else new_habit_ids)[value]
+
+            for g in goals:
+                if g.get("existing_id") is not None:
+                    goal_id = g["existing_id"]
+                else:
+                    cur = self._conn.execute(
+                        "INSERT INTO goals(title, description, quarter, "
+                        "status, created_at, completed_at) "
+                        "VALUES (?,?,?,?,?,?)",
+                        (g["title"], g["description"], g["quarter"],
+                         g["status"], g["created_at"] or _now(),
+                         g.get("completed_at")
+                         if g["status"] == "completed" else None),
+                    )
+                    goal_id = cur.lastrowid
+                self._conn.executemany(
+                    "INSERT INTO key_results(goal_id, title, unit, "
+                    "start_value, current_value, target_value, weight, "
+                    "created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    [(goal_id, k["title"], k["unit"], k["start_value"],
+                      k["current_value"], k["target_value"],
+                      k["weight"], k["created_at"] or _now(),
+                      k.get("updated_at") or k["created_at"] or _now())
+                     for k in g.get("key_results", [])],
+                )
+                self._conn.executemany(
+                    "INSERT INTO goal_links(goal_id, kind, ref_id, "
+                    "created_at) VALUES (?,?,?,?)",
+                    [(goal_id, link["kind"], resolve(link["ref_token"]),
+                      link["created_at"] or _now())
+                     for link in g.get("links", [])],
+                )
+            self._conn.executemany(
+                "INSERT INTO focus_sessions(task_id, label, "
+                "planned_minutes, status, started_at, ended_at, "
+                "elapsed_seconds, counted_minutes) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                [((resolve(f["task_token"])
+                   if f.get("task_token") else None),
+                  f["label"], f["planned_minutes"], f["status"],
+                  f["started_at"], f.get("ended_at"),
+                  f.get("elapsed_seconds"), f.get("counted_minutes"))
+                 for f in focus_sessions],
             )
             self._conn.commit()
         except Exception:

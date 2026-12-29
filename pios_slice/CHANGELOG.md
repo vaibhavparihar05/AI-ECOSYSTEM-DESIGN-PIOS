@@ -4,6 +4,67 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-29 — Export/import schema v2: whole-store backup
+
+- **Commit:** recorded after push.
+- **What:** `GET /export` now writes `schema_version: 2` covering
+  the whole store — notes, tasks, approvals, habits (including
+  archived, with nested check-ins and `archived_at`), journal
+  entries (all of them via a new `limit=None` store path, not the
+  30-entry recent page), goals (nested key results and task/habit
+  links), and focus sessions. `POST /import` accepts v2 and still
+  accepts schema v1 backups (notes/tasks/approvals) with their
+  original behaviour; a v1 payload carrying v2 kinds is a 422.
+  Import stays conservative: validate before writing, one
+  transaction, fresh ids, never overwrite/delete existing rows,
+  duplicates skipped and reported (habits by name + `created_at`,
+  goals by title + quarter + `created_at`, journal by
+  `entry_date` alone, focus by started-at + label + planned
+  minutes, content fallbacks when `created_at` is absent), only
+  pending approvals import as pending, and `dry_run` writes
+  nothing with the same counts. New children of a duplicate
+  parent still land where genuinely new (check-ins for unchecked
+  dates on the matched habit; key results/links not already on
+  the matched goal). Goal links resolve only through task/habit
+  rows in the same payload and are skipped/reported when
+  unresolvable or already linked; focus `task_id` remaps the same
+  way or becomes null with the label snapshot kept. The import
+  result gained per-kind counts for habits, check-ins, journal
+  entries, goals, key results, goal links, and focus sessions
+  (existing fields unchanged; v1 imports report them as zero).
+  Demo UI export hint and import summary now name all kinds.
+- **Why:** Habits, journal, goals, and focus sessions had become
+  real recorded history, but a backup silently omitted them — a
+  restore would have lost streaks, entries, OKRs, and focus
+  history while looking complete.
+- **Honest label:** a focus session exported while **running
+  imports as abandoned**, never as running — it is not live on
+  the new machine, importing it as running would block new
+  sessions and fake live state, and its ended/elapsed/counted
+  fields stay exactly as exported (usually null, never
+  invented). A journal date that already exists is **never
+  overwritten**, even by different content. PIOS remains **in
+  progress**; this closes the export/import roadmap item, not
+  the slice.
+- **Tests/CI:** 77 pytest tests passed locally (67 existing, with
+  export-shape/count assertions updated for schema v2, + 10 new:
+  v2 round-trip into a fresh store incl. archived habit +
+  check-ins, journal, goal + key result + links to imported
+  task/habit, completed focus; re-import all-duplicates with no
+  growth; v1 payload still imports and v1-with-v2-kinds 422s;
+  dry-run writes nothing for the new kinds and previews the
+  applied counts; journal date conflict never overwrites;
+  running focus imports as abandoned and does not block a new
+  session; unresolvable goal links skipped/reported; check-ins/
+  key results/links attaching to duplicate parents, then
+  already-linked on re-import; whole journal exported beyond
+  the 30-entry list limit; invalid new-kind items 422 with
+  nothing written). CI recorded after push. Screenshots not
+  regenerated (no UI layout change; only the export hint text
+  and import summary wording changed).
+- **Next:** Transformer embeddings behind `rank()`; demo GIF;
+  live-demo hosting decision.
+
 ## 2026-12-27 — Goals / OKRs: quarterly objectives, key-result progress
 
 - **Commit:** recorded after push.

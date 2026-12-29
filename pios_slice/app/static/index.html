@@ -393,7 +393,7 @@
 
     <section class="card wide">
       <div class="row"><h2><span class="ic teal" aria-hidden="true">⇅</span>Export / import your data</h2></div>
-      <p class="hint">Download everything (notes, tasks, approvals) as one JSON file, or import a previous export. Import never overwrites what is here: duplicates are skipped and only pending approvals come back, still pending. Preview first — it writes nothing.</p>
+      <p class="hint">Download everything (notes, tasks, approvals, habits, journal, goals, focus sessions) as one JSON file, or import a previous export. Import never overwrites what is here: duplicates are skipped and only pending approvals come back, still pending. Preview first — it writes nothing.</p>
       <div class="row">
         <button type="button" id="export-btn">Download export</button>
       </div>
@@ -1242,7 +1242,10 @@ function importSummary(r){
     (c.skipped_duplicates ? ", "+c.skipped_duplicates+" duplicate(s) skipped" : "")+
     (c.skipped_non_pending ? ", "+c.skipped_non_pending+" decided approval(s) skipped" : "");
   return (r.dry_run ? "Preview only — nothing written. " : "Done. ")+
-    part("Notes",r.notes)+"; "+part("tasks",r.tasks)+"; "+part("approvals",r.approvals)+".";
+    part("Notes",r.notes)+"; "+part("tasks",r.tasks)+"; "+part("approvals",r.approvals)+"; "+
+    part("habits",r.habits)+"; "+part("check-ins",r.habit_checkins)+"; "+part("journal",r.journal_entries)+"; "+
+    part("goals",r.goals)+"; "+part("key results",r.key_results)+"; "+part("goal links",r.goal_links)+"; "+
+    part("focus sessions",r.focus_sessions)+".";
 }
 async function runImport(dryRun){
   const out = document.getElementById("import-result");
@@ -1252,7 +1255,7 @@ async function runImport(dryRun){
       {method:"POST",body:JSON.stringify(payload)});
     out.textContent = importSummary(r);
     setStatus(r.dry_run ? "Import preview ready — nothing written yet." : "Import applied.");
-    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); loadReminders(); loadWeekly(); loadGraph(); }
+    if(!r.dry_run){ loadMemory(); loadApprovals(); loadToday(); loadReminders(); loadWeekly(); loadGraph(); loadFocus(); loadHabits(); loadJournal(); loadGoals(); }
   }catch(err){ out.textContent = String(err); setStatus(String(err)); }
 }
 document.getElementById("export-btn").addEventListener("click", async ()=>{

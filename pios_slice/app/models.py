@@ -240,12 +240,21 @@ class RemindersResponse(BaseModel):
 
 
 # -- export / import -----------------------------------------------------
-# Portability format v1: a plain JSON snapshot of the local store so the
+# Portability format: a plain JSON snapshot of the local store so the
 # user can back up or move their memory between machines. Ids in an
 # export are informational only; import always assigns fresh ids
 # (remap) and never overwrites existing rows.
+#
+# Schema v2 (current export) covers the whole store: notes, tasks,
+# approvals, habits (including archived, with nested check-ins),
+# journal entries, goals (with nested key results and task/habit
+# links), and focus sessions. Schema v1 exports (notes/tasks/
+# approvals only, written by older builds) still import with exactly
+# their original behaviour; a v1 payload carrying v2 kinds is a 422
+# rather than silently importing or dropping them.
 
-EXPORT_SCHEMA_VERSION = 1
+EXPORT_SCHEMA_VERSION = 2
+SUPPORTED_IMPORT_SCHEMA_VERSIONS = (1, 2)
 MAX_IMPORT_ITEMS = 5000
 
 
@@ -290,12 +299,94 @@ class ExportApproval(BaseModel):
     decided_at: Optional[str] = None
 
 
+class ExportCheckin(BaseModel):
+    id: int
+    habit_id: int
+    checkin_date: str
+    note: str
+    created_at: str
+
+
+class ExportHabit(BaseModel):
+    id: int
+    name: str
+    description: str
+    target_per_week: int
+    archived: bool
+    created_at: str
+    archived_at: Optional[str] = None
+    checkins: list[ExportCheckin] = Field(default_factory=list)
+
+
+class ExportJournalEntry(BaseModel):
+    id: int
+    entry_date: str
+    mood: Optional[int] = None
+    energy: Optional[int] = None
+    gratitude: list[str] = Field(default_factory=list)
+    wins: list[str] = Field(default_factory=list)
+    tomorrow_focus: str = ""
+    created_at: str
+    updated_at: str
+
+
+class ExportKeyResult(BaseModel):
+    id: int
+    goal_id: int
+    title: str
+    unit: str
+    start_value: float
+    current_value: float
+    target_value: float
+    weight: float
+    created_at: str
+    updated_at: str
+
+
+class ExportGoalLink(BaseModel):
+    id: int
+    goal_id: int
+    kind: str  # task | habit
+    ref_id: int  # id in this export; remapped on import
+    created_at: str
+
+
+class ExportGoal(BaseModel):
+    id: int
+    title: str
+    description: str
+    quarter: str
+    status: str  # active | completed | abandoned
+    created_at: str
+    completed_at: Optional[str] = None
+    key_results: list[ExportKeyResult] = Field(default_factory=list)
+    links: list[ExportGoalLink] = Field(default_factory=list)
+
+
+class ExportFocusSession(BaseModel):
+    id: int
+    task_id: Optional[int] = None  # id in this export; remapped
+    label: str
+    planned_minutes: int
+    status: str  # running | completed | abandoned
+    started_at: str
+    ended_at: Optional[str] = None
+    elapsed_seconds: Optional[int] = None
+    counted_minutes: Optional[float] = None
+
+
 class ExportPayload(BaseModel):
     schema_version: int = EXPORT_SCHEMA_VERSION
     exported_at: str
     notes: list[ExportNote]
     tasks: list[ExportTask]
     approvals: list[ExportApproval]
+    habits: list[ExportHabit] = Field(default_factory=list)
+    journal_entries: list[ExportJournalEntry] = Field(
+        default_factory=list)
+    goals: list[ExportGoal] = Field(default_factory=list)
+    focus_sessions: list[ExportFocusSession] = Field(
+        default_factory=list)
 
 
 class ImportNote(BaseModel):
@@ -353,6 +444,165 @@ class ImportApproval(BaseModel):
     _decided = field_validator("decided_at")(_clean_created_at)
 
 
+def _clean_import_lines(lines: list[str]) -> list[str]:
+    cleaned = [line.strip()[:200] for line in lines if line.strip()]
+    return list(dict.fromkeys(cleaned))
+
+
+def _clean_import_quarter(value: str) -> str:
+    value = value.strip().upper()
+    from .goals import parse_quarter
+    if parse_quarter(value) is None:
+        raise ValueError("quarter must look like 2027-Q1")
+    return value
+
+
+class ImportCheckin(BaseModel):
+    id: Optional[int] = None  # ignored; fresh id assigned
+    habit_id: Optional[int] = None  # informational; parent decides
+    checkin_date: date
+    note: str = Field(default="", max_length=500)
+    created_at: Optional[str] = None
+
+    _created = field_validator("created_at")(_clean_created_at)
+
+
+class ImportHabit(BaseModel):
+    id: Optional[int] = None  # referenced by goal links; remapped
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    target_per_week: int = Field(default=7, ge=1, le=7)
+    archived: bool = False
+    created_at: Optional[str] = None
+    archived_at: Optional[str] = None
+    checkins: list[ImportCheckin] = Field(
+        default_factory=list, max_length=MAX_IMPORT_ITEMS)
+
+    _name = field_validator("name")(_clean_title)
+    _created = field_validator("created_at")(_clean_created_at)
+    _archived_at = field_validator("archived_at")(_clean_created_at)
+
+
+class ImportJournalEntry(BaseModel):
+    id: Optional[int] = None  # ignored; fresh id assigned
+    entry_date: date
+    mood: Optional[int] = Field(default=None, ge=1, le=5)
+    energy: Optional[int] = Field(default=None, ge=1, le=5)
+    gratitude: list[str] = Field(default_factory=list, max_length=10)
+    wins: list[str] = Field(default_factory=list, max_length=10)
+    tomorrow_focus: str = Field(default="", max_length=500)
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+    _gratitude = field_validator("gratitude")(_clean_import_lines)
+    _wins = field_validator("wins")(_clean_import_lines)
+    _created = field_validator("created_at")(_clean_created_at)
+    _updated = field_validator("updated_at")(_clean_created_at)
+
+    @field_validator("tomorrow_focus")
+    @classmethod
+    def _clean_focus(cls, value: str) -> str:
+        return value.strip()
+
+
+class ImportKeyResult(BaseModel):
+    id: Optional[int] = None  # ignored; fresh id assigned
+    goal_id: Optional[int] = None  # informational; parent decides
+    title: str = Field(min_length=1, max_length=200)
+    unit: str = Field(default="", max_length=50)
+    start_value: float = 0
+    current_value: float = 0
+    target_value: float
+    weight: float = Field(default=1.0, gt=0, le=100)
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+    _title = field_validator("title")(_clean_title)
+    _created = field_validator("created_at")(_clean_created_at)
+    _updated = field_validator("updated_at")(_clean_created_at)
+
+    @model_validator(mode="after")
+    def _target_differs_from_start(self):
+        if self.target_value == self.start_value:
+            raise ValueError(
+                "target_value must differ from start_value, "
+                "otherwise progress is undefined")
+        return self
+
+
+class ImportGoalLink(BaseModel):
+    id: Optional[int] = None  # ignored; fresh id assigned
+    goal_id: Optional[int] = None  # informational; parent decides
+    kind: Literal["task", "habit"]
+    # Id of a task/habit *in this payload*; remapped to the imported
+    # or duplicate-matched existing row. Unresolvable links are
+    # skipped and reported, never pointed at a coincidental local id.
+    ref_id: int = Field(ge=1)
+    created_at: Optional[str] = None
+
+    _created = field_validator("created_at")(_clean_created_at)
+
+
+class ImportGoal(BaseModel):
+    id: Optional[int] = None  # ignored; fresh id assigned
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    quarter: str
+    status: Literal["active", "completed", "abandoned"] = "active"
+    created_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    key_results: list[ImportKeyResult] = Field(
+        default_factory=list, max_length=MAX_IMPORT_ITEMS)
+    links: list[ImportGoalLink] = Field(
+        default_factory=list, max_length=MAX_IMPORT_ITEMS)
+
+    _title = field_validator("title")(_clean_title)
+    _quarter = field_validator("quarter")(_clean_import_quarter)
+    _created = field_validator("created_at")(_clean_created_at)
+    _completed = field_validator("completed_at")(_clean_created_at)
+
+
+class ImportFocusSession(BaseModel):
+    id: Optional[int] = None  # ignored; fresh id assigned
+    task_id: Optional[int] = Field(default=None, ge=1)
+    label: str = Field(default="Focus session", max_length=200)
+    planned_minutes: int = Field(ge=1, le=180)
+    status: Literal["running", "completed", "abandoned"]
+    started_at: str
+    ended_at: Optional[str] = None
+    elapsed_seconds: Optional[int] = Field(default=None, ge=0)
+    counted_minutes: Optional[float] = Field(default=None, ge=0)
+
+    _started = field_validator("started_at")(_clean_created_at)
+    _ended = field_validator("ended_at")(_clean_created_at)
+
+    @field_validator("label")
+    @classmethod
+    def _clean_label(cls, value: str) -> str:
+        return value.strip() or "Focus session"
+
+    @field_validator("started_at")
+    @classmethod
+    def _started_required(cls, value: Optional[str]) -> str:
+        if not value:
+            raise ValueError("started_at must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _ended_not_before_started(self):
+        if self.ended_at:
+            started = datetime.fromisoformat(
+                self.started_at.replace("Z", "+00:00"))
+            ended = datetime.fromisoformat(
+                self.ended_at.replace("Z", "+00:00"))
+            # Compare only when both carry (or both lack) an offset;
+            # mixed forms are left as recorded rather than guessed.
+            if (started.tzinfo is None) == (ended.tzinfo is None) \
+                    and ended < started:
+                raise ValueError("ended_at is before started_at")
+        return self
+
+
 class ImportPayload(BaseModel):
     schema_version: int
     exported_at: Optional[str] = None
@@ -362,15 +612,35 @@ class ImportPayload(BaseModel):
                                      max_length=MAX_IMPORT_ITEMS)
     approvals: list[ImportApproval] = Field(default_factory=list,
                                              max_length=MAX_IMPORT_ITEMS)
+    habits: list[ImportHabit] = Field(default_factory=list,
+                                       max_length=MAX_IMPORT_ITEMS)
+    journal_entries: list[ImportJournalEntry] = Field(
+        default_factory=list, max_length=MAX_IMPORT_ITEMS)
+    goals: list[ImportGoal] = Field(default_factory=list,
+                                     max_length=MAX_IMPORT_ITEMS)
+    focus_sessions: list[ImportFocusSession] = Field(
+        default_factory=list, max_length=MAX_IMPORT_ITEMS)
 
     @field_validator("schema_version")
     @classmethod
     def _supported_version(cls, value: int) -> int:
-        if value != EXPORT_SCHEMA_VERSION:
+        if value not in SUPPORTED_IMPORT_SCHEMA_VERSIONS:
             raise ValueError(
                 f"unsupported schema_version {value}; "
-                f"this build reads version {EXPORT_SCHEMA_VERSION}")
+                f"this build reads versions "
+                f"{' and '.join(map(str, SUPPORTED_IMPORT_SCHEMA_VERSIONS))}")
         return value
+
+    @model_validator(mode="after")
+    def _v1_carries_no_v2_kinds(self):
+        if self.schema_version == 1 and (
+                self.habits or self.journal_entries or self.goals
+                or self.focus_sessions):
+            raise ValueError(
+                "schema_version 1 backups contain only notes, tasks "
+                "and approvals; habits/journal_entries/goals/"
+                "focus_sessions require schema_version 2")
+        return self
 
 
 class ImportCounts(BaseModel):
@@ -378,12 +648,19 @@ class ImportCounts(BaseModel):
     imported: int
     skipped_duplicates: int
     skipped_non_pending: int = 0  # approvals only
+    skipped_unresolvable: int = 0  # goal links only
+
+
+def _zero_counts() -> ImportCounts:
+    return ImportCounts(received=0, imported=0, skipped_duplicates=0)
 
 
 class ImportConflict(BaseModel):
-    kind: str  # note | task | approval
+    kind: str  # note | task | approval | habit | habit_checkin |
+    # journal_entry | goal | key_result | goal_link | focus_session
     title: str
-    reason: str  # duplicate | non_pending_approval
+    reason: str  # duplicate | non_pending_approval |
+    # already_linked | unresolvable_goal_link
 
 
 class ImportResult(BaseModel):
@@ -392,6 +669,14 @@ class ImportResult(BaseModel):
     notes: ImportCounts
     tasks: ImportCounts
     approvals: ImportCounts
+    # Added in schema v2; v1 imports report these as all-zero.
+    habits: ImportCounts = Field(default_factory=_zero_counts)
+    habit_checkins: ImportCounts = Field(default_factory=_zero_counts)
+    journal_entries: ImportCounts = Field(default_factory=_zero_counts)
+    goals: ImportCounts = Field(default_factory=_zero_counts)
+    key_results: ImportCounts = Field(default_factory=_zero_counts)
+    goal_links: ImportCounts = Field(default_factory=_zero_counts)
+    focus_sessions: ImportCounts = Field(default_factory=_zero_counts)
     conflicts: list[ImportConflict]
     conflicts_truncated: bool = False
     note: str

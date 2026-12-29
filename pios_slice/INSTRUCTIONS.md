@@ -60,10 +60,17 @@ CI runs the same tests on GitHub Actions for every push touching
    until a consent-gated notification channel exists. Re-completing
    a done/dropped task must never spawn duplicates.
 8. **Portability stays conservative:** export is a plain local JSON
-   snapshot (schema-versioned); import must keep validating before
-   writing, never overwrite existing rows, skip/report duplicates,
-   import pending approvals only (as pending), and keep `dry_run`
-   preview writing nothing.
+   snapshot of the whole store (schema v2: notes, tasks, approvals,
+   habits incl. archived + check-ins, journal, goals + key
+   results/links, focus sessions; schema v1 backups still import).
+   Import must keep validating before writing, never overwrite
+   existing rows (a journal date conflict never overwrites),
+   skip/report duplicates, import pending approvals only (as
+   pending), resolve goal links / focus task references only
+   through rows carried in the same payload (unresolvable links
+   skipped/reported, never pointed at a coincidental local id),
+   import a running focus session as abandoned (never live state),
+   and keep `dry_run` preview writing nothing.
 9. **Weekly review stays honest and read-only:** `GET /review/weekly`
    aggregates only recorded timestamps (`created_at`,
    `completed_at`, `decided_at`) plus published planner scoring.

@@ -162,8 +162,9 @@ documents every update in
   the browser from the server-recorded start time, and when time
   runs out nothing happens until you press complete or abandon
   (never auto-completed). Starting/completing a session does not
-  change the linked task's status. Focus sessions are not yet part
-  of export/import (notes/tasks/approvals only) — roadmap.
+  change the linked task's status. Focus sessions are part of
+  export/import (schema v2, below); a session exported while
+  running imports as abandoned, never as live state.
 - **Habits:** daily check-ins with honest streaks. A habit has a
   `target_per_week` (1–7, default 7 = daily); `POST /habits`,
   `GET /habits` (`?date=` for as-of stats, `?include_archived=`),
@@ -189,7 +190,8 @@ documents every update in
   count — nothing is inferred from tasks or focus sessions, and
   **no reminder/notification is sent**; check-in dates are
   calendar dates you supply (the UI sends its local date); habits
-  are not yet part of export/import — roadmap.
+  (including archived, with their check-ins) are part of
+  export/import (schema v2, below).
 - **Daily journal:** one entry per calendar date with
   self-reported **mood and energy (1–5, either may be left blank —
   forcing a number would fabricate one)**, gratitude and wins
@@ -214,8 +216,8 @@ documents every update in
   the whole day), mood is self-reported, sleep/work/health are
   not in the data, and it is **not a diagnosis or medical
   advice**. Nothing about mood is ever inferred from tasks or
-  text. Journal entries are not yet part of export/import —
-  roadmap.
+  text. Journal entries are part of export/import (schema v2,
+  below) — the whole journal, not just the recent-entries page.
 - **Goals / OKRs:** quarterly objectives with measurable key
   results. A goal belongs to a calendar quarter (`2027-Q1`;
   `POST /goals`, `GET /goals?quarter=&status=`,
@@ -244,23 +246,48 @@ documents every update in
   (`null` when none do), key results at target, and calendar time
   elapsed in the quarter as context — labelled a calendar fact,
   not a judgement, and **no reminder/notification is sent**.
-  Goals are not yet part of export/import — roadmap.
+  Goals, with their key results and task/habit links, are part of
+  export/import (schema v2, below).
 - **Human approval gate:** every proposal is stored as `pending`.
   `approve`/`reject` only records the human decision; execution of
   approved actions is roadmap, not built.
-- **Export / import:** `GET /export` downloads the whole store
-  (notes, tasks, approvals) as one schema-versioned JSON snapshot
-  (`schema_version: 1`, `exported_at`) for backup or moving machines.
-  `POST /import` validates the snapshot first (bad version or
-  malformed items → 422, nothing written), then inserts in one
-  transaction with fresh ids. It **never overwrites existing rows**:
-  duplicates — same title + `created_at` for notes/tasks, same
-  goal + action + `created_at` for approvals, including duplicates
-  inside the payload — are skipped and reported as conflicts. Only
-  **pending** approvals import, and they import as pending; decided
+- **Export / import:** `GET /export` downloads the whole store —
+  notes, tasks, approvals, habits (including archived, with nested
+  check-ins), journal entries (all of them, not just the recent
+  page), goals (with nested key results and task/habit links), and
+  focus sessions — as one schema-versioned JSON snapshot
+  (`schema_version: 2`, `exported_at`) for backup or moving
+  machines. `POST /import` also accepts schema v1 backups
+  (notes/tasks/approvals only, from older builds) with their
+  original behaviour. It validates the snapshot first (bad version
+  or malformed items → 422, nothing written), then inserts in one
+  transaction with fresh ids. It **never overwrites existing
+  rows**: duplicates — same title + `created_at` for notes/tasks,
+  goal + action + `created_at` for approvals, name + `created_at`
+  for habits, title + quarter + `created_at` for goals,
+  started-at + label + planned minutes for focus sessions, and
+  `entry_date` alone for journal entries (an existing date is
+  never overwritten), including duplicates inside the payload —
+  are skipped and reported as conflicts. Genuinely new children of
+  a duplicate parent still land: check-ins attach to the matched
+  habit only for dates not already checked in, and key results /
+  links are added to a matched goal only when not already present.
+  Goal links resolve only through task/habit rows carried in the
+  same payload (imported fresh or matched to an existing
+  duplicate); a link whose target is not in the payload is skipped
+  and reported as unresolvable rather than pointed at a
+  coincidental local id, and a focus session whose task cannot be
+  resolved imports with `task_id: null` and its label snapshot
+  kept. A focus session exported while **running imports as
+  abandoned**, never as running — it is not live on the new
+  machine, and its ended/elapsed/counted fields stay exactly as
+  exported (usually null, never invented). Only **pending**
+  approvals import, and they import as pending; decided
   (approved/rejected) approvals are skipped and reported, because
   importing a decision would fabricate a human decision on the new
-  machine and reviving a rejected proposal would undo one.
+  machine and reviving a rejected proposal would undo one. The
+  result reports received/imported/skipped counts per kind
+  (including check-ins, key results, and goal links).
   `POST /import?dry_run=true` returns the exact counts/conflicts
   while writing nothing, so you can preview first (the demo UI does
   preview → import).
@@ -428,8 +455,8 @@ a seeded local run, regenerated as the UI changes.
 | GET | `/approvals?status=` | List proposals by decision state |
 | POST | `/approvals/{id}/approve` | Record human approval (no execution) |
 | POST | `/approvals/{id}/reject` | Record human rejection |
-| GET | `/export` | Download whole store as JSON snapshot (schema v1) |
-| POST | `/import?dry_run=` | Import a snapshot; never overwrites, duplicates skipped, pending approvals only; `dry_run=true` previews |
+| GET | `/export` | Download whole store as JSON snapshot (schema v2: notes, tasks, approvals, habits + check-ins, journal, goals + key results/links, focus sessions) |
+| POST | `/import?dry_run=` | Import a schema v2 (or v1) snapshot; never overwrites, duplicates skipped, pending approvals only, running focus imports as abandoned; `dry_run=true` previews |
 
 ```bash
 curl -X POST localhost:8000/notes -H 'content-type: application/json' \
@@ -477,7 +504,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-Covers note/task CRUD and delete, status pipeline + filtering,
+77 tests. Covers note/task CRUD and delete, status pipeline + filtering,
 goals/OKRs (CRUD with null progress before key results,
 weighted/capped KR progress incl. decreasing metrics and
 overshoot, target==start 422, 100% not auto-completing, task/habit
@@ -525,9 +552,17 @@ ranking (hybrid lexical, LSA synonym matching from co-occurrence,
 score-breakdown arithmetic, small-corpus fallback), daily-plan scoring
 order/breakdown/reasons, overload + WIP warnings, empty plan and
 approval-queue summary, export shape/download header, export→import
-round-trip into a fresh store (pending approvals only), dry-run
-writing nothing, import de-duplication with no overwrite of existing
-rows, invalid-payload 422s (schema version, malformed items, non-JSON),
+round-trip into a fresh store (pending approvals only), schema v2
+export/import covering habits (archived included) + check-ins,
+journal (whole journal beyond the list limit, date conflicts never
+overwriting), goals + key results + task/habit links (unresolvable
+links skipped/reported, children attaching to duplicate parents),
+and focus sessions (completed history, running importing as
+abandoned), v1 backups still importing, re-import as all-duplicates
+with no growth, dry-run writing nothing for every kind, import
+de-duplication with no overwrite of existing rows, invalid-payload
+422s (schema version, malformed items incl. new-kind validators,
+non-JSON),
 planner creating pending-only proposals (and no auto-created
 tasks), the approve/reject flow including double-decision conflicts,
 the demo UI route, demo seeding counts/idempotence, input validation

@@ -624,10 +624,12 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.post("/import", response_model=ImportResult)
     def import_data(payload: ImportPayload,
                     dry_run: bool = Query(default=False)) -> dict:
-        """Import an export snapshot. Never overwrites existing rows;
-        duplicates are skipped, only pending approvals import (as
-        pending), and ?dry_run=true previews counts/conflicts while
-        writing nothing. Bad schema versions/items are 422."""
+        """Import an export snapshot (schema v2, or a v1 backup).
+        Never overwrites existing rows; duplicates are skipped, only
+        pending approvals import (as pending), a running focus
+        session imports as abandoned, and ?dry_run=true previews
+        counts/conflicts while writing nothing. Bad schema
+        versions/items are 422."""
         return portability.run_import(db(), payload, dry_run=dry_run)
 
     return app

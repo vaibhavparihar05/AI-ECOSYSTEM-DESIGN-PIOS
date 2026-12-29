@@ -393,7 +393,7 @@ def test_export_shape_and_download_header(client):
     assert "attachment" in r.headers["content-disposition"]
     assert "pios-export-" in r.headers["content-disposition"]
     data = r.json()
-    assert data["schema_version"] == 1
+    assert data["schema_version"] == 2
     assert data["exported_at"]
     assert [n["title"] for n in data["notes"]] == ["Spring Boot notes"]
     assert data["tasks"][0]["status"] == "doing"
@@ -413,7 +413,8 @@ def test_export_import_round_trip_into_fresh_store(client, tmp_path):
         assert result["dry_run"] is False
         assert result["notes"] == {"received": 1, "imported": 1,
                                     "skipped_duplicates": 0,
-                                    "skipped_non_pending": 0}
+                                    "skipped_non_pending": 0,
+                                    "skipped_unresolvable": 0}
         assert result["tasks"]["imported"] == 1
         # Only pending approvals import, as pending; the approved one is
         # skipped rather than fabricating a decision on the new machine.
@@ -528,6 +529,381 @@ def test_ui_has_export_import_controls(client):
     assert "Export / import your data" in r.text
     assert "Download export" in r.text
     assert "Preview import" in r.text
+
+
+def _seed_export_v2_source(client):
+    """One of every v2 kind, created through the public API."""
+    task = client.post("/tasks", json={
+        "title": "Apply to backend roles", "due_date": "2026-12-29"}
+    ).json()
+    habit = client.post("/habits", json={
+        "name": "DSA practice", "description": "One problem a day",
+        "target_per_week": 5}).json()
+    for day in ("2026-12-27", "2026-12-28"):
+        assert client.post(
+            f"/habits/{habit['id']}/checkins",
+            json={"checkin_date": day, "note": "done"}).status_code == 201
+    archived = client.post("/habits", json={
+        "name": "Old routine", "target_per_week": 3}).json()
+    assert client.post(
+        f"/habits/{archived['id']}/checkins",
+        json={"checkin_date": "2026-12-20"}).status_code == 201
+    archived = client.patch(f"/habits/{archived['id']}",
+                            json={"archived": True}).json()
+    assert archived["archived"] is True and archived["archived_at"]
+    for entry in (
+            {"entry_date": "2026-12-27", "mood": 4, "energy": 3,
+             "gratitude": ["family call"], "wins": ["SQL revision"],
+             "tomorrow_focus": "Apply to two roles"},
+            {"entry_date": "2026-12-28", "mood": None, "energy": 2,
+             "gratitude": [], "wins": ["DSA streak"],
+             "tomorrow_focus": ""}):
+        assert client.post("/journal", json=entry).status_code == 201
+    goal = client.post("/goals", json={
+        "title": "Land a backend role", "description": "Pune first",
+        "quarter": "2027-Q1"}).json()
+    assert client.post(f"/goals/{goal['id']}/key-results", json={
+        "title": "Tailored applications sent", "unit": "applications",
+        "start_value": 0, "current_value": 18, "target_value": 40,
+        "weight": 2}).status_code == 201
+    for kind, ref_id in (("task", task["id"]), ("habit", habit["id"])):
+        assert client.post(f"/goals/{goal['id']}/links", json={
+            "kind": kind, "ref_id": ref_id}).status_code == 201
+    session = client.post("/focus/start", json={
+        "task_id": task["id"], "minutes": 25}).json()
+    assert client.post(
+        f"/focus/{session['id']}/complete").status_code == 200
+    return {"task": task, "habit": habit, "archived": archived,
+            "goal": goal}
+
+
+def test_export_v2_round_trip_all_kinds_into_fresh_store(client, tmp_path):
+    seeded = _seed_export_v2_source(client)
+    exported = client.get("/export").json()
+    assert exported["schema_version"] == 2
+    habits_by_name = {h["name"]: h for h in exported["habits"]}
+    assert habits_by_name["Old routine"]["archived"] is True
+    assert habits_by_name["Old routine"]["archived_at"]
+    assert [c["checkin_date"] for c in
+            habits_by_name["DSA practice"]["checkins"]] == [
+                "2026-12-27", "2026-12-28"]
+    assert [e["entry_date"] for e in exported["journal_entries"]] == [
+        "2026-12-27", "2026-12-28"]
+    assert exported["goals"][0]["key_results"][0]["current_value"] == 18
+    assert {(link["kind"], link["ref_id"]) for link in
+            exported["goals"][0]["links"]} == {
+                ("task", seeded["task"]["id"]),
+                ("habit", seeded["habit"]["id"])}
+    assert exported["focus_sessions"][0]["status"] == "completed"
+    assert exported["focus_sessions"][0]["task_id"] == seeded["task"]["id"]
+
+    fresh_app = create_app(Store(str(tmp_path / "fresh-v2.db")))
+    with TestClient(fresh_app) as fresh:
+        result = fresh.post("/import", json=exported).json()
+        for kind, received in (("habits", 2), ("habit_checkins", 3),
+                               ("journal_entries", 2), ("goals", 1),
+                               ("key_results", 1), ("goal_links", 2),
+                               ("focus_sessions", 1)):
+            assert result[kind]["received"] == received, kind
+            assert result[kind]["imported"] == received, kind
+            assert result[kind]["skipped_duplicates"] == 0, kind
+
+        habits = {h["name"]: h for h in fresh.get(
+            "/habits", params={"include_archived": "true"}).json()["habits"]}
+        assert habits["Old routine"]["archived"] is True
+        assert habits["Old routine"]["archived_at"] == \
+            habits_by_name["Old routine"]["archived_at"]
+        assert habits["DSA practice"]["total_checkins"] == 2
+        checkins = fresh.get(
+            f"/habits/{habits['DSA practice']['id']}/checkins").json()
+        assert {c["checkin_date"] for c in checkins} == {
+            "2026-12-27", "2026-12-28"}
+        journal = {e["entry_date"]: e
+                   for e in fresh.get("/journal").json()}
+        assert journal["2026-12-27"]["mood"] == 4
+        assert journal["2026-12-28"]["mood"] is None
+        goal = fresh.get("/goals").json()[0]
+        assert goal["key_results"][0]["title"] == \
+            "Tailored applications sent"
+        imported_task = fresh.get("/tasks").json()[0]
+        assert [t["id"] for t in goal["linked_tasks"]] == [
+            imported_task["id"]]
+        assert [h["id"] for h in goal["linked_habits"]] == [
+            habits["DSA practice"]["id"]]
+        # Completed focus history landed, linked to the imported task,
+        # and nothing is running on the fresh store.
+        assert fresh.get("/focus/current").json() is None
+        stats = fresh.get("/focus/stats").json()
+        assert stats["today"]["completed"] == 1
+
+
+def test_import_v2_reimport_is_all_duplicates_no_growth(client, tmp_path):
+    _seed_export_v2_source(client)
+    exported = client.get("/export").json()
+    fresh_app = create_app(Store(str(tmp_path / "reimport.db")))
+    with TestClient(fresh_app) as fresh:
+        assert fresh.post("/import", json=exported).status_code == 200
+
+        def counts():
+            return (
+                len(fresh.get("/tasks").json()),
+                len(fresh.get("/habits", params={
+                    "include_archived": "true"}).json()["habits"]),
+                len(fresh.get("/journal").json()),
+                len(fresh.get("/goals").json()),
+                len(fresh.get("/goals").json()[0]["key_results"]),
+                fresh.get("/focus/stats").json()["today"]["sessions_started"]
+                + fresh.get("/focus/stats").json()["week"]["sessions_started"],
+            )
+
+        before = counts()
+        again = fresh.post("/import", json=exported).json()
+        for kind in ("tasks", "habits", "habit_checkins",
+                     "journal_entries", "goals", "key_results",
+                     "goal_links", "focus_sessions"):
+            assert again[kind]["imported"] == 0, kind
+            assert again[kind]["skipped_duplicates"] == \
+                again[kind]["received"], kind
+        assert counts() == before
+
+
+def test_import_v1_payload_still_imports_unchanged(client):
+    payload = {
+        "schema_version": 1,
+        "notes": [{"title": "Old backup note", "body": "from v1",
+                   "created_at": "2026-12-01T10:00:00+00:00"}],
+        "tasks": [{"title": "Old backup task", "status": "todo",
+                   "created_at": "2026-12-01T10:00:00+00:00"}],
+        "approvals": [{"goal": "g", "action": "a", "status": "pending",
+                       "created_at": "2026-12-01T10:00:00+00:00"}],
+    }
+    r = client.post("/import", json=payload)
+    assert r.status_code == 200
+    result = r.json()
+    assert result["schema_version"] == 1
+    assert result["notes"]["imported"] == 1
+    assert result["tasks"]["imported"] == 1
+    assert result["approvals"]["imported"] == 1
+    # New-kind counts are present and all zero for a v1 backup.
+    for kind in ("habits", "habit_checkins", "journal_entries",
+                 "goals", "key_results", "goal_links", "focus_sessions"):
+        assert result[kind] == {"received": 0, "imported": 0,
+                                "skipped_duplicates": 0,
+                                "skipped_non_pending": 0,
+                                "skipped_unresolvable": 0}, kind
+    # A v1 payload smuggling v2 kinds is rejected whole, not half-read.
+    bad = dict(payload, habits=[{"name": "Sneaky"}])
+    assert client.post("/import", json=bad).status_code == 422
+    assert client.get("/habits").json()["habits"] == []
+
+
+def test_import_v2_dry_run_writes_nothing_for_new_kinds(client, tmp_path):
+    _seed_export_v2_source(client)
+    exported = client.get("/export").json()
+    fresh_app = create_app(Store(str(tmp_path / "dry-v2.db")))
+    with TestClient(fresh_app) as fresh:
+        preview = fresh.post("/import", params={"dry_run": "true"},
+                             json=exported).json()
+        assert preview["dry_run"] is True
+        assert preview["habits"]["imported"] == 2
+        assert preview["journal_entries"]["imported"] == 2
+        assert preview["goals"]["imported"] == 1
+        assert preview["focus_sessions"]["imported"] == 1
+        # Nothing landed anywhere.
+        assert fresh.get("/tasks").json() == []
+        assert fresh.get("/habits", params={
+            "include_archived": "true"}).json()["habits"] == []
+        assert fresh.get("/journal").json() == []
+        assert fresh.get("/goals").json() == []
+        assert fresh.get("/focus/current").json() is None
+        # Applying for real reports the same counts the preview did.
+        applied = fresh.post("/import", json=exported).json()
+        for kind in ("habits", "habit_checkins", "journal_entries",
+                     "goals", "key_results", "goal_links",
+                     "focus_sessions"):
+            assert applied[kind] == preview[kind], kind
+
+
+def test_import_journal_date_conflict_never_overwrites(client):
+    client.post("/journal", json={
+        "entry_date": "2026-12-27", "mood": 5,
+        "gratitude": ["original"], "tomorrow_focus": "keep me"})
+    payload = {"schema_version": 2, "journal_entries": [
+        {"entry_date": "2026-12-27", "mood": 1,
+         "gratitude": ["OVERWRITTEN"], "tomorrow_focus": "changed"},
+        {"entry_date": "2026-12-26", "mood": 3,
+         "gratitude": ["new day"]},
+        # Duplicate date inside the payload itself.
+        {"entry_date": "2026-12-26", "mood": 2,
+         "gratitude": ["second copy"]},
+    ]}
+    result = client.post("/import", json=payload).json()
+    assert result["journal_entries"]["imported"] == 1
+    assert result["journal_entries"]["skipped_duplicates"] == 2
+    entry = client.get("/journal/2026-12-27").json()
+    assert entry["mood"] == 5
+    assert entry["gratitude"] == ["original"]
+    assert entry["tomorrow_focus"] == "keep me"
+    assert client.get("/journal/2026-12-26").json()["mood"] == 3
+
+
+def test_import_running_focus_becomes_abandoned_not_running(client):
+    payload = {"schema_version": 2, "focus_sessions": [{
+        "task_id": 4242, "label": "Was running at export",
+        "planned_minutes": 25, "status": "running",
+        "started_at": "2026-12-29T09:00:00+00:00",
+        "ended_at": None, "elapsed_seconds": None,
+        "counted_minutes": None}]}
+    result = client.post("/import", json=payload).json()
+    assert result["focus_sessions"]["imported"] == 1
+    # Not live here: no running session, and starting one works.
+    assert client.get("/focus/current").json() is None
+    stats = client.get("/focus/stats",
+                       params={"date": "2026-12-29"}).json()
+    assert stats["today"]["abandoned"] == 1
+    assert stats["today"]["running"] == 0
+    assert stats["today"]["partial_minutes"] == 0
+    started = client.post("/focus/start", json={"minutes": 5})
+    assert started.status_code == 201
+    client.post(f"/focus/{started.json()['id']}/abandon")
+    # Re-importing the same running session is a duplicate, not a
+    # second abandoned copy.
+    again = client.post("/import", json=payload).json()
+    assert again["focus_sessions"]["imported"] == 0
+    assert again["focus_sessions"]["skipped_duplicates"] == 1
+
+
+def test_import_goal_link_unresolvable_skipped_and_reported(client):
+    task = client.post("/tasks", json={"title": "Real task"}).json()
+    payload = {"schema_version": 2, "goals": [{
+        "title": "Goal with a dangling link", "quarter": "2027-Q1",
+        "created_at": "2026-12-20T10:00:00+00:00",
+        "key_results": [{"title": "KR", "target_value": 10}],
+        "links": [
+            # No task with this id in the payload: even though a
+            # local task exists, the link must not point at it.
+            {"kind": "task", "ref_id": 9999},
+            {"kind": "habit", "ref_id": 8888},
+        ]}]}
+    result = client.post("/import", json=payload).json()
+    assert result["goals"]["imported"] == 1
+    assert result["key_results"]["imported"] == 1
+    assert result["goal_links"]["received"] == 2
+    assert result["goal_links"]["imported"] == 0
+    assert result["goal_links"]["skipped_unresolvable"] == 2
+    assert sum(1 for c in result["conflicts"]
+               if c["reason"] == "unresolvable_goal_link") == 2
+    goal = client.get("/goals").json()[0]
+    assert goal["linked_tasks"] == []
+    assert goal["linked_habits"] == []
+    assert task["title"] == "Real task"  # untouched
+
+
+def test_import_v2_children_attach_to_duplicate_parents(client):
+    # Existing habit + goal; the payload repeats them (same dedupe
+    # keys) but carries one new check-in / key result / link each.
+    habit = client.post("/habits", json={
+        "name": "DSA practice", "target_per_week": 5}).json()
+    habit_created = client.get(f"/habits/{habit['id']}").json()["created_at"]
+    client.post(f"/habits/{habit['id']}/checkins",
+                json={"checkin_date": "2026-12-28"})
+    task = client.post("/tasks", json={"title": "Linked task"}).json()
+    task_created = task["created_at"]
+    goal = client.post("/goals", json={
+        "title": "Land a backend role", "quarter": "2027-Q1"}).json()
+    goal_created = client.get(f"/goals/{goal['id']}").json()["created_at"]
+    payload = {
+        "schema_version": 2,
+        "tasks": [{"id": 77, "title": "Linked task",
+                   "created_at": task_created}],
+        "habits": [{"id": 78, "name": "DSA practice",
+                    "target_per_week": 5, "created_at": habit_created,
+                    "checkins": [
+                        {"checkin_date": "2026-12-28"},  # already here
+                        {"checkin_date": "2026-12-27"},  # new
+                    ]}],
+        "goals": [{"title": "Land a backend role", "quarter": "2027-Q1",
+                   "created_at": goal_created,
+                   "key_results": [{"title": "Applications",
+                                    "target_value": 40}],
+                   "links": [{"kind": "task", "ref_id": 77},
+                             {"kind": "habit", "ref_id": 78}]}],
+    }
+    result = client.post("/import", json=payload).json()
+    assert result["habits"]["imported"] == 0
+    assert result["habit_checkins"]["imported"] == 1
+    assert result["goals"]["imported"] == 0
+    assert result["key_results"]["imported"] == 1
+    assert result["goal_links"]["imported"] == 2
+    checkins = client.get(f"/habits/{habit['id']}/checkins").json()
+    assert {c["checkin_date"] for c in checkins} == {
+        "2026-12-27", "2026-12-28"}
+    goal_after = client.get(f"/goals/{goal['id']}").json()
+    assert [k["title"] for k in goal_after["key_results"]] == [
+        "Applications"]
+    assert [t["id"] for t in goal_after["linked_tasks"]] == [task["id"]]
+    assert [h["id"] for h in goal_after["linked_habits"]] == [habit["id"]]
+    # Second import: the links are now already linked, KR/check-in
+    # duplicates — nothing grows.
+    again = client.post("/import", json=payload).json()
+    assert again["habit_checkins"]["imported"] == 0
+    assert again["key_results"]["imported"] == 0
+    assert again["goal_links"]["imported"] == 0
+    assert again["goal_links"]["skipped_duplicates"] == 2
+    assert any(c["reason"] == "already_linked"
+               for c in again["conflicts"])
+
+
+def test_export_includes_whole_journal_beyond_list_limit(client):
+    # 35 entries: the journal list endpoint pages at 30 by default,
+    # but a backup must contain every entry.
+    from datetime import date, timedelta
+    start = date(2026, 11, 1)
+    for offset in range(35):
+        day = (start + timedelta(days=offset)).isoformat()
+        assert client.post("/journal", json={
+            "entry_date": day, "mood": 3}).status_code == 201
+    assert len(client.get("/journal").json()) == 30
+    exported = client.get("/export").json()
+    assert len(exported["journal_entries"]) == 35
+    assert exported["journal_entries"][0]["entry_date"] == "2026-11-01"
+    assert exported["journal_entries"][-1]["entry_date"] == "2026-12-05"
+
+
+def test_import_v2_rejects_invalid_new_kind_items(client):
+    bad_payloads = [
+        {"schema_version": 2, "habits": [
+            {"name": "x", "target_per_week": 8}]},
+        {"schema_version": 2, "journal_entries": [
+            {"entry_date": "2026-12-27", "mood": 6}]},
+        {"schema_version": 2, "journal_entries": [
+            {"entry_date": "2026-12-27", "energy": 0}]},
+        {"schema_version": 2, "goals": [
+            {"title": "x", "quarter": "2027-Q5"}]},
+        {"schema_version": 2, "goals": [
+            {"title": "x", "quarter": "2027-Q1", "key_results": [
+                {"title": "k", "start_value": 5,
+                 "target_value": 5}]}]},
+        {"schema_version": 2, "goals": [
+            {"title": "x", "quarter": "2027-Q1", "key_results": [
+                {"title": "k", "target_value": 5, "weight": 0}]}]},
+        {"schema_version": 2, "focus_sessions": [
+            {"label": "x", "planned_minutes": 181,
+             "status": "completed",
+             "started_at": "2026-12-29T09:00:00+00:00"}]},
+        {"schema_version": 2, "focus_sessions": [
+            {"label": "x", "planned_minutes": 25, "status": "paused",
+             "started_at": "2026-12-29T09:00:00+00:00"}]},
+        {"schema_version": 3, "notes": []},
+    ]
+    for payload in bad_payloads:
+        assert client.post("/import", json=payload).status_code == 422, \
+            payload
+    # Nothing from the rejected payloads landed.
+    assert client.get("/habits").json()["habits"] == []
+    assert client.get("/journal").json() == []
+    assert client.get("/goals").json() == []
+    assert client.get("/focus/current").json() is None
 
 
 def test_next_due_date_arithmetic_and_month_end_clamp():
