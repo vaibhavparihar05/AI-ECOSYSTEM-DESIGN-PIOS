@@ -927,8 +927,28 @@ async function loadMemory(){
     notesEl.replaceChildren();
     if(!notes.length) notesEl.appendChild(emptyState("No notes yet. Add one above or run the demo seed."));
     notes.slice(0,8).forEach(n=>{
-      const li = card(n.title, null);
+      const li = card(n.title, n.updated_at ? "edited "+n.updated_at.slice(0,10) : null);
       (n.tags||[]).forEach(t=>{ li.appendChild(chip(t,"tag")); li.appendChild(document.createTextNode(" ")); });
+      const actions = el("div","actions");
+      const editBtn = el("button","secondary","Edit note"); editBtn.type="button";
+      editBtn.addEventListener("click", async ()=>{
+        const title = window.prompt("Note title", n.title);
+        if(title===null) return;
+        const body = window.prompt("Note body", n.body||"");
+        if(body===null) return;
+        const tags = window.prompt("Tags (comma separated)",
+                                   (n.tags||[]).join(", "));
+        if(tags===null) return;
+        try{
+          await api("/notes/"+n.id,{method:"PATCH",body:JSON.stringify({
+            title:title, body:body,
+            tags:tags.split(",").map(t=>t.trim()).filter(Boolean)})});
+          setStatus("Note updated.");
+          loadMemory(); loadGraph();
+        }catch(err){ setStatus(String(err)); }
+      });
+      actions.appendChild(editBtn);
+      li.appendChild(actions);
       notesEl.appendChild(li);
     });
     tasksEl.replaceChildren();

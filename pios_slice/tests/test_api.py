@@ -33,6 +33,99 @@ def test_note_crud_and_delete(client):
     assert client.delete(f"/notes/{note['id']}").status_code == 404
 
 
+def test_note_partial_edit_preserves_created_at(client):
+    note = client.post("/notes", json={
+        "title": "Old title", "body": "first draft",
+        "tags": ["career"]}).json()
+    assert note["updated_at"] is None  # never edited yet
+
+    r = client.patch(f"/notes/{note['id']}",
+                     json={"body": "revised with Spring Boot detail"})
+    assert r.status_code == 200
+    edited = r.json()
+    assert edited["body"] == "revised with Spring Boot detail"
+    assert edited["title"] == "Old title"       # omitted = kept
+    assert edited["tags"] == ["career"]         # omitted = kept
+    assert edited["created_at"] == note["created_at"]
+    assert edited["updated_at"] is not None
+    assert edited["updated_at"] >= note["created_at"]
+
+    # Tags are cleaned/deduped like on create; search sees the edit.
+    r = client.patch(f"/notes/{note['id']}",
+                     json={"tags": [" java ", "java", ""]})
+    assert r.json()["tags"] == ["java"]
+    hits = client.get("/search",
+                      params={"q": "Spring Boot detail"}).json()
+    assert hits and hits[0]["id"] == note["id"]
+
+
+def test_note_edit_validation_and_404(client):
+    note = client.post("/notes", json={"title": "Keep"}).json()
+    assert client.patch(f"/notes/{note['id']}",
+                        json={}).status_code == 422
+    assert client.patch(f"/notes/{note['id']}",
+                        json={"title": "   "}).status_code == 422
+    assert client.patch("/notes/9999",
+                        json={"title": "Nope"}).status_code == 404
+    # Failed patches changed nothing, including updated_at.
+    after = client.get("/notes").json()[0]
+    assert after["title"] == "Keep"
+    assert after["updated_at"] is None
+
+
+def test_note_updated_at_survives_export_import(client, tmp_path):
+    note = client.post("/notes", json={"title": "Edited note",
+                                       "body": "v1"}).json()
+    client.patch(f"/notes/{note['id']}", json={"body": "v2"})
+    payload = client.get("/export").json()
+    exported = [n for n in payload["notes"]
+                if n["title"] == "Edited note"][0]
+    assert exported["updated_at"] is not None
+
+    fresh_app = create_app(Store(str(tmp_path / "fresh.db")))
+    with TestClient(fresh_app) as fresh:
+        assert fresh.post("/import", json=payload).status_code == 200
+        imported = [n for n in fresh.get("/notes").json()
+                    if n["title"] == "Edited note"][0]
+        assert imported["body"] == "v2"
+        assert imported["updated_at"] == exported["updated_at"]
+
+    # An older export without updated_at still imports, as null
+    # (unknown), never an invented edit time.
+    legacy = {"schema_version": 1, "notes": [
+        {"title": "Legacy note", "body": "old backup", "tags": [],
+         "created_at": "2026-12-01T00:00:00+00:00"}],
+        "tasks": [], "approvals": []}
+    assert client.post("/import", json=legacy).status_code == 200
+    legacy_note = [n for n in client.get("/notes").json()
+                   if n["title"] == "Legacy note"][0]
+    assert legacy_note["updated_at"] is None
+
+
+def test_pre_updated_at_database_gains_column(tmp_path):
+    import sqlite3
+    db_path = str(tmp_path / "legacy.db")
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', "
+        "tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT INTO notes(title, body, tags, created_at) "
+        "VALUES ('Old note', 'from before', '[]', "
+        "'2026-12-01T00:00:00+00:00')")
+    conn.commit()
+    conn.close()
+
+    store = Store(db_path)
+    notes = store.list_notes()
+    assert notes[0]["title"] == "Old note"
+    assert notes[0]["updated_at"] is None  # unknown, not backfilled
+    edited = store.update_note(notes[0]["id"], body="now editable")
+    assert edited["updated_at"] is not None
+    assert edited["created_at"] == "2026-12-01T00:00:00+00:00"
+
+
 def test_task_pipeline_and_filter(client):
     r = client.post("/tasks", json={"title": "Apply to backend roles",
                                     "detail": "Pune first", "due_date": "2026-12-29"})

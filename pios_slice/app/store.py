@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS notes (
     title TEXT NOT NULL,
     body TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,6 +140,13 @@ class Store:
         if "completed_at" not in columns:
             self._conn.execute(
                 "ALTER TABLE tasks ADD COLUMN completed_at TEXT")
+        note_columns = {row[1] for row in
+                        self._conn.execute("PRAGMA table_info(notes)")}
+        if "updated_at" not in note_columns:
+            # NULL = never edited through the API / unknown; the
+            # edit time of a legacy note is never invented.
+            self._conn.execute(
+                "ALTER TABLE notes ADD COLUMN updated_at TEXT")
         approval_columns = {row[1] for row in
                             self._conn.execute(
                                 "PRAGMA table_info(approvals)")}
@@ -165,6 +173,26 @@ class Store:
         rows = self._conn.execute("SELECT * FROM notes ORDER BY id DESC").fetchall()
         return [self._note(r) for r in rows]
 
+    def update_note(self, note_id: int, title: str | None = None,
+                    body: str | None = None,
+                    tags: list[str] | None = None) -> dict | None:
+        """Partial edit: only the fields passed change. created_at
+        is preserved; updated_at records this edit (UTC). Returns
+        None when the note does not exist."""
+        existing = self.get_note(note_id)
+        if existing is None:
+            return None
+        self._conn.execute(
+            "UPDATE notes SET title=?, body=?, tags=?, updated_at=? "
+            "WHERE id=?",
+            (existing["title"] if title is None else title,
+             existing["body"] if body is None else body,
+             json.dumps(existing["tags"] if tags is None else tags),
+             _now(), note_id),
+        )
+        self._conn.commit()
+        return self.get_note(note_id)
+
     def delete_note(self, note_id: int) -> bool:
         cur = self._conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
         self._conn.commit()
@@ -175,6 +203,7 @@ class Store:
         return {
             "id": row["id"], "title": row["title"], "body": row["body"],
             "tags": json.loads(row["tags"]), "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
         }
 
     # -- tasks ---------------------------------------------------------
@@ -785,10 +814,11 @@ class Store:
         focus_sessions = focus_sessions or []
         try:
             self._conn.executemany(
-                "INSERT INTO notes(title, body, tags, created_at) "
-                "VALUES (?,?,?,?)",
+                "INSERT INTO notes(title, body, tags, created_at, "
+                "updated_at) VALUES (?,?,?,?,?)",
                 [(n["title"], n["body"], json.dumps(n["tags"]),
-                  n["created_at"] or _now()) for n in notes],
+                  n["created_at"] or _now(),
+                  n.get("updated_at")) for n in notes],
             )
             new_task_ids: list[int] = []
             for t in tasks:

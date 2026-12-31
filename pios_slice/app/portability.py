@@ -146,7 +146,8 @@ def plan_import(store: Store, payload: ImportPayload) -> dict:
             continue
         seen_notes.add(key)
         notes.append({"title": item.title, "body": item.body,
-                      "tags": item.tags, "created_at": item.created_at})
+                      "tags": item.tags, "created_at": item.created_at,
+                      "updated_at": item.updated_at})
 
     # Task/habit reference tokens let goal links and focus sessions
     # point at a payload row whether it imports fresh ("new", plan

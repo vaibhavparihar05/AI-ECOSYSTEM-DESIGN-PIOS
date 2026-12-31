@@ -4,6 +4,37 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2026-12-31 — Notes can be edited in place
+
+- **Commit:** recorded after push.
+- **What:** `PATCH /notes/{id}` partially edits a note's title,
+  body, and/or tags (omitted fields keep their values; an empty
+  patch or a blank title is a 422; unknown id is a 404; tags are
+  cleaned/deduped exactly as on create). Notes gained an
+  `updated_at` column, set on the first edit and shown in the API,
+  the demo UI ("edited <date>" plus an Edit note button), and
+  export/import. `created_at` is always preserved.
+- **Why:** notes were create/list/delete only, so fixing a typo or
+  extending a note meant deleting and recreating it — losing its
+  original creation date and breaking the memory timeline the
+  weekly review and graph derive from.
+- **Honest label:** `updated_at` is `null` until a note is edited
+  through the API. Legacy databases gain the column in place with
+  existing rows left `null`, and older exports without the field
+  import as `null` — an unknown edit time is reported as unknown,
+  never backfilled. There is no edit history/versioning; only the
+  latest edit time is recorded. PIOS remains **in progress**.
+- **Tests/CI:** 81 pytest tests passed locally (77 existing + 4
+  new: partial edit preserving omitted fields/`created_at` with
+  `updated_at` set and the edited body searchable; empty/blank
+  patch 422 and unknown id 404 leaving the note untouched;
+  `updated_at` surviving export→import while a v1 export without
+  it imports as null; a pre-`updated_at` database gaining the
+  column without backfill). CI result recorded after push.
+- **Next step:** profile/portfolio numbers refresh (PIOS 81 tests;
+  Guardian v0.11.0/32 checks/102 tests), then the next PIOS slice
+  item from the roadmap.
+
 ## 2026-12-29 — Export/import schema v2: whole-store backup
 
 - **Commit:** recorded after push.

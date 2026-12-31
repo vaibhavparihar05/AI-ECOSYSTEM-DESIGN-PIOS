@@ -53,12 +53,39 @@ class NoteCreate(BaseModel):
         return list(dict.fromkeys(cleaned))
 
 
+class NoteUpdate(BaseModel):
+    """Partial update; omitted fields keep their current values.
+    An empty patch is a 422 at the route, not a silent no-op."""
+
+    title: Optional[str] = Field(default=None, min_length=1,
+                                 max_length=200)
+    body: Optional[str] = Field(default=None, max_length=20000)
+    tags: Optional[list[str]] = Field(default=None, max_length=20)
+
+    @field_validator("title")
+    @classmethod
+    def _clean_note_title(cls, value: Optional[str]) -> Optional[str]:
+        return None if value is None else _clean_title(value)
+
+    @field_validator("tags")
+    @classmethod
+    def _clean_note_tags(cls, value: Optional[list[str]]):
+        if value is None:
+            return None
+        cleaned = [tag.strip()[:50] for tag in value if tag.strip()]
+        return list(dict.fromkeys(cleaned))
+
+
 class NoteOut(BaseModel):
     id: int
     title: str
     body: str
     tags: list[str]
     created_at: str
+    # Set on the first PATCH edit; null means never edited through
+    # the API (or a legacy/imported row with no recorded edit) --
+    # never backfilled with an invented timestamp.
+    updated_at: Optional[str] = None
 
 
 def _clean_tags(tags: list[str]) -> list[str]:
@@ -275,6 +302,7 @@ class ExportNote(BaseModel):
     body: str
     tags: list[str]
     created_at: str
+    updated_at: Optional[str] = None
 
 
 class ExportTask(BaseModel):
@@ -395,10 +423,12 @@ class ImportNote(BaseModel):
     body: str = Field(default="", max_length=20000)
     tags: list[str] = Field(default_factory=list, max_length=20)
     created_at: Optional[str] = None
+    updated_at: Optional[str] = None
 
     _title = field_validator("title")(_clean_title)
     _tags = field_validator("tags")(_clean_tags)
     _created = field_validator("created_at")(_clean_created_at)
+    _updated = field_validator("updated_at")(_clean_created_at)
 
 
 class ImportTask(BaseModel):

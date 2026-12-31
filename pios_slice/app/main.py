@@ -33,7 +33,8 @@ from .models import (
     ImportPayload,
     ImportResult, JournalEntryCreate, JournalEntryOut,
     JournalTrendResponse, KeyResultCreate, KeyResultOut,
-    KeyResultUpdate, NoteCreate, NoteOut, PlanRequest, PlanResponse,
+    KeyResultUpdate, NoteCreate, NoteOut, NoteUpdate, PlanRequest,
+    PlanResponse,
     QuarterResponse,
     RemindersResponse, SearchHit, TaskCreate, TaskOut, TaskStatus,
     WeeklyReviewResponse,
@@ -81,6 +82,20 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.get("/notes", response_model=list[NoteOut])
     def list_notes() -> list[dict]:
         return db().list_notes()
+
+    @app.patch("/notes/{note_id}", response_model=NoteOut)
+    def update_note(note_id: int, payload: NoteUpdate) -> dict:
+        """Edit a note in place (partial: omitted fields keep their
+        values). created_at is preserved; updated_at records the
+        edit. An empty patch changes nothing, so it is a 422."""
+        fields = payload.model_dump(exclude_unset=True)
+        if not fields:
+            raise HTTPException(
+                422, "provide at least one of title, body, tags")
+        note = db().update_note(note_id, **fields)
+        if note is None:
+            raise HTTPException(404, "note not found")
+        return note
 
     @app.delete("/notes/{note_id}", status_code=204)
     def delete_note(note_id: int) -> None:
