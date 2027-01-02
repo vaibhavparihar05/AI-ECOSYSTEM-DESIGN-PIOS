@@ -954,12 +954,45 @@ async function loadMemory(){
     tasksEl.replaceChildren();
     if(!tasks.length) tasksEl.appendChild(emptyState("No tasks yet. Add one above or run the demo seed."));
     tasks.slice(0,8).forEach(t=>{
-      const li = card(t.title, t.due_date ? "due "+t.due_date : null);
+      const sub = [t.due_date ? "due "+t.due_date : null,
+                   t.updated_at ? "edited "+t.updated_at.slice(0,10) : null]
+                  .filter(Boolean).join(" · ") || null;
+      const li = card(t.title, sub);
       li.querySelector(".title").appendChild(document.createTextNode(" "));
       li.querySelector(".title").appendChild(chip(t.status,t.status));
       if(t.recurrence && t.recurrence!=="none"){
         li.querySelector(".title").appendChild(document.createTextNode(" "));
         li.querySelector(".title").appendChild(chip("↻ "+t.recurrence, "recurrence"));
+      }
+      {
+        const actions = el("div","actions");
+        const editBtn = el("button","secondary","Edit task"); editBtn.type="button";
+        editBtn.addEventListener("click", async ()=>{
+          const title = window.prompt("Task title", t.title);
+          if(title===null) return;
+          const detail = window.prompt("Task detail", t.detail||"");
+          if(detail===null) return;
+          const due = window.prompt("Due date (YYYY-MM-DD, blank = none)",
+                                    t.due_date||"");
+          if(due===null) return;
+          const tags = window.prompt("Tags (comma separated)",
+                                     (t.tags||[]).join(", "));
+          if(tags===null) return;
+          const recurrence = window.prompt(
+            "Recurrence (none/daily/weekly/monthly)", t.recurrence||"none");
+          if(recurrence===null) return;
+          try{
+            await api("/tasks/"+t.id,{method:"PATCH",body:JSON.stringify({
+              title:title, detail:detail,
+              due_date:due.trim() ? due.trim() : null,
+              tags:tags.split(",").map(x=>x.trim()).filter(Boolean),
+              recurrence:recurrence.trim() || "none"})});
+            setStatus("Task updated.");
+            loadMemory(); loadToday(); loadReminders(); loadWeekly(); loadGraph();
+          }catch(err){ setStatus(String(err)); }
+        });
+        actions.appendChild(editBtn);
+        li.appendChild(actions);
       }
       if(t.status==="todo" || t.status==="doing"){
         const actions = el("div","actions");

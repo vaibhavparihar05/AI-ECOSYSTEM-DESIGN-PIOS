@@ -117,9 +117,31 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     @app.patch("/tasks/{task_id}", response_model=TaskUpdateOut)
     def update_task(task_id: int, payload: TaskUpdate) -> dict:
-        """Move a task's status. Completing an open recurring task
-        spawns its next occurrence, returned as next_occurrence."""
-        task = db().set_task_status(task_id, payload.status.value)
+        """Edit a task in place and/or move its status (partial:
+        omitted fields keep their values; due_date may be null to
+        clear it). created_at is preserved; updated_at records
+        the edit. Completing an open recurring task spawns its
+        next occurrence, returned as next_occurrence. An empty
+        patch, an explicit null for any field but due_date, or a
+        merged recurrence without a due date is a 422."""
+        fields = payload.model_dump(exclude_unset=True)
+        if not fields:
+            raise HTTPException(
+                422, "provide at least one of title, detail, status, "
+                     "due_date, tags, recurrence")
+        for name, value in fields.items():
+            if value is None and name != "due_date":
+                raise HTTPException(422, f"{name} must not be null")
+        if "status" in fields:
+            fields["status"] = fields["status"].value
+        if "recurrence" in fields:
+            fields["recurrence"] = fields["recurrence"].value
+        if fields.get("due_date") is not None:
+            fields["due_date"] = fields["due_date"].isoformat()
+        try:
+            task = db().update_task(task_id, fields)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
         if task is None:
             raise HTTPException(404, "task not found")
         return task

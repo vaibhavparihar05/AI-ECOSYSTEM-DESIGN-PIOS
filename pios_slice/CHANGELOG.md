@@ -4,6 +4,47 @@ Every PIOS update/commit is recorded here: date, commit, what changed, why,
 tests/CI result, and next step. Status: **in progress** — this log only
 claims what was actually built and verified.
 
+## 2027-01-02 — Tasks can be edited in place
+
+- **Commit:** recorded after push.
+- **What:** `PATCH /tasks/{id}` is now a partial edit of title,
+  detail, status, due_date, tags, and/or recurrence (omitted
+  fields keep their values; `due_date: null` clears the date;
+  explicit null for any other field, an empty patch, or a blank
+  title is a 422; unknown id is a 404; tags are cleaned/deduped
+  exactly as on create). The merged task must still satisfy
+  recurrence-needs-a-due-date, so clearing the due date of a
+  recurring task is rejected with nothing written. Tasks gained
+  an `updated_at` column, set on the first edit and shown in the
+  API, the demo UI ("edited <date>" plus an Edit task button),
+  and export/import. `created_at` is always preserved, and
+  editing + completing a recurring task in one PATCH spawns the
+  next occurrence with the edited fields.
+- **Why:** notes became editable on 31 Dec but tasks were still
+  status-only, so fixing a task title, moving a due date, or
+  changing recurrence meant deleting and recreating it — losing
+  its creation date and breaking goal links, focus history, and
+  the weekly review timeline that reference it.
+- **Honest label:** `updated_at` is `null` until a task is edited
+  through the API. Legacy databases gain the column in place
+  with existing rows left `null`, and older exports without the
+  field import as `null` — an unknown edit time is reported as
+  unknown, never backfilled. There is no edit history/versioning;
+  only the latest edit time is recorded. PIOS remains **in
+  progress**.
+- **Tests/CI:** 85 pytest tests passed locally (81 existing + 4
+  new: partial edit preserving omitted fields/`created_at` with
+  `updated_at` set, due-date clearing, edited detail searchable
+  and UI marker; empty/blank/null patch and recurrence-guard
+  422s plus unknown-id 404 leaving the task untouched;
+  edit-and-complete spawning the edited next occurrence;
+  `updated_at` surviving export→import, older exports importing
+  as null, and a pre-`updated_at` database gaining the column
+  without backfill). CI result recorded after push.
+- **Next step:** profile/portfolio numbers refresh (PIOS 85
+  tests; Guardian v0.13.0/35 checks/117 tests), then the next
+  PIOS slice item from the roadmap.
+
 ## 2026-12-31 — Notes can be edited in place
 
 - **Commit:** recorded after push.

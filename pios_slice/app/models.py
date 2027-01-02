@@ -112,7 +112,30 @@ class TaskCreate(BaseModel):
 
 
 class TaskUpdate(BaseModel):
-    status: TaskStatus
+    """Partial update; omitted fields keep their current values.
+    ``due_date`` may be set to null to clear it; every other field
+    must be a real value when present (explicit null is a 422 at
+    the route). An empty patch is also a 422, not a silent no-op.
+    The merged result must still satisfy recurrence-needs-due-date.
+    """
+
+    title: Optional[str] = Field(default=None, min_length=1,
+                                 max_length=200)
+    detail: Optional[str] = Field(default=None, max_length=5000)
+    status: Optional[TaskStatus] = None
+    due_date: Optional[date] = None
+    tags: Optional[list[str]] = Field(default=None, max_length=20)
+    recurrence: Optional[Recurrence] = None
+
+    @field_validator("title")
+    @classmethod
+    def _clean_task_title(cls, value: Optional[str]) -> Optional[str]:
+        return None if value is None else _clean_title(value)
+
+    @field_validator("tags")
+    @classmethod
+    def _clean_task_tags(cls, value: Optional[list[str]]):
+        return None if value is None else _clean_tags(value)
 
 
 class TaskOut(BaseModel):
@@ -128,6 +151,10 @@ class TaskOut(BaseModel):
     # for legacy/imported done tasks whose completion date is unknown
     # — never backfilled with an invented date).
     completed_at: Optional[str] = None
+    # Set on the first PATCH edit; null means never edited through
+    # the API (or a legacy/imported row with no recorded edit) --
+    # never backfilled with an invented timestamp.
+    updated_at: Optional[str] = None
 
 
 class TaskUpdateOut(TaskOut):
@@ -315,6 +342,7 @@ class ExportTask(BaseModel):
     recurrence: Recurrence = Recurrence.none
     created_at: str
     completed_at: Optional[str] = None
+    updated_at: Optional[str] = None
 
 
 class ExportApproval(BaseModel):
@@ -444,11 +472,15 @@ class ImportTask(BaseModel):
     # Older exports have no completed_at; a done task then imports
     # with completion date unknown (null), not the import date.
     completed_at: Optional[str] = None
+    # Older exports have no updated_at; it imports as null (edit
+    # time unknown), never stamped with the import date.
+    updated_at: Optional[str] = None
 
     _title = field_validator("title")(_clean_title)
     _tags = field_validator("tags")(_clean_tags)
     _created = field_validator("created_at")(_clean_created_at)
     _completed = field_validator("completed_at")(_clean_created_at)
+    _updated = field_validator("updated_at")(_clean_created_at)
 
     @model_validator(mode="after")
     def _recurrence_needs_due_date(self):

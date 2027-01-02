@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     tags TEXT NOT NULL DEFAULT '[]',
     recurrence TEXT NOT NULL DEFAULT 'none',
     created_at TEXT NOT NULL,
-    completed_at TEXT
+    completed_at TEXT,
+    updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,6 +141,11 @@ class Store:
         if "completed_at" not in columns:
             self._conn.execute(
                 "ALTER TABLE tasks ADD COLUMN completed_at TEXT")
+        if "updated_at" not in columns:
+            # NULL = never edited through the API / unknown; the
+            # edit time of a legacy task is never invented.
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN updated_at TEXT")
         note_columns = {row[1] for row in
                         self._conn.execute("PRAGMA table_info(notes)")}
         if "updated_at" not in note_columns:
@@ -250,25 +256,42 @@ class Store:
         except (TypeError, ValueError):
             task["tags"] = []
         task["recurrence"] = task.get("recurrence") or "none"
+        task.setdefault("updated_at", None)
         return task
 
     def set_task_status(self, task_id: int, status: str,
                         completed_at: str | None = None) -> dict | None:
-        """Move a task through its pipeline.
+        """Move a task through its pipeline (status-only PATCH)."""
+        return self.update_task(task_id, {"status": status},
+                                completed_at=completed_at)
 
-        Completing an *open* (todo/doing) recurring task spawns its
-        next occurrence — a fresh todo with the same title/detail/
-        tags/recurrence, due one interval after the previous due
-        date (month-end clamped, see app/recurrence.py) — in the
-        same transaction, returned as ``next_occurrence``. Marking
-        an already-done or dropped task done spawns nothing, so a
-        repeated PATCH can never duplicate occurrences.
+    def update_task(self, task_id: int, fields: dict,
+                    completed_at: str | None = None) -> dict | None:
+        """Partial edit: only the fields in ``fields`` change.
+
+        ``created_at`` is preserved; ``updated_at`` records this
+        edit (UTC). Completing an *open* (todo/doing) recurring
+        task spawns its next occurrence — a fresh todo with the
+        edited title/detail/tags/recurrence, due one interval
+        after the edited due date (month-end clamped, see
+        app/recurrence.py) — in the same transaction, returned as
+        ``next_occurrence``. Marking an already-done or dropped
+        task done spawns nothing, so a repeated PATCH can never
+        duplicate occurrences. Raises ValueError, writing nothing,
+        if the merged task would recur without a due date.
+        Returns None when the task does not exist.
         """
         from .recurrence import next_due_date
 
         before = self.get_task(task_id)
         if before is None:
             return None
+        merged = {**before, **fields}
+        if (merged.get("recurrence") not in (None, "none")
+                and not merged.get("due_date")):
+            raise ValueError(
+                "recurring tasks need a due_date to advance from")
+        status = merged["status"]
         spawned_id = None
         # completed_at records when the task entered 'done'. It is
         # preserved on a repeated done PATCH (the completion date does
@@ -283,15 +306,20 @@ class Store:
             new_completed_at = None
         try:
             self._conn.execute(
-                "UPDATE tasks SET status=?, completed_at=? WHERE id=?",
-                (status, new_completed_at, task_id))
+                "UPDATE tasks SET title=?, detail=?, status=?, "
+                "due_date=?, tags=?, recurrence=?, completed_at=?, "
+                "updated_at=? WHERE id=?",
+                (merged["title"], merged["detail"], status,
+                 merged.get("due_date"), json.dumps(merged["tags"]),
+                 merged.get("recurrence") or "none",
+                 new_completed_at, _now(), task_id))
             if (status == "done"
                     and before["status"] in ("todo", "doing")
-                    and before.get("recurrence") not in (None, "none")):
+                    and merged.get("recurrence") not in (None, "none")):
                 base = None
-                if before.get("due_date"):
+                if merged.get("due_date"):
                     try:
-                        base = date.fromisoformat(str(before["due_date"]))
+                        base = date.fromisoformat(str(merged["due_date"]))
                     except ValueError:
                         base = None
                 # Recurring tasks require a due date at the API layer;
@@ -303,9 +331,9 @@ class Store:
                         "INSERT INTO tasks(title, detail, status, due_date, "
                         "tags, recurrence, created_at, completed_at) "
                         "VALUES (?,?, 'todo', ?,?,?,?,NULL)",
-                        (before["title"], before["detail"],
-                         nxt.isoformat(), json.dumps(before["tags"]),
-                         before["recurrence"], _now()),
+                        (merged["title"], merged["detail"],
+                         nxt.isoformat(), json.dumps(merged["tags"]),
+                         merged["recurrence"], _now()),
                     )
                     spawned_id = cur.lastrowid
             self._conn.commit()
@@ -824,8 +852,8 @@ class Store:
             for t in tasks:
                 cur = self._conn.execute(
                     "INSERT INTO tasks(title, detail, status, due_date, "
-                    "tags, recurrence, created_at, completed_at) "
-                    "VALUES (?,?,?,?,?,?,?,?)",
+                    "tags, recurrence, created_at, completed_at, "
+                    "updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                     (t["title"], t["detail"], t["status"], t["due_date"],
                      json.dumps(t["tags"]),
                      t.get("recurrence") or "none",
@@ -834,7 +862,8 @@ class Store:
                      # an older export without one stays unknown
                      # (NULL), never stamped with the import date.
                      t.get("completed_at")
-                     if t["status"] == "done" else None),
+                     if t["status"] == "done" else None,
+                     t.get("updated_at")),
                 )
                 new_task_ids.append(cur.lastrowid)
             self._conn.executemany(

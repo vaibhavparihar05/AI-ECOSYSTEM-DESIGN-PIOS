@@ -127,12 +127,15 @@ CI runs the same tests on GitHub Actions for every push touching
     reminder/notification without a consent-gated channel.
 15. **README stays current:** if behaviour, endpoints, or run steps change,
    update `README.md` in the same commit.
-16. **Note edits stay honest:** `PATCH /notes/{id}` is a partial edit
-   (omitted fields kept, empty patch 422, `created_at` never
-   rewritten). `updated_at` records only real API edits — it stays
-   `null` for never-edited, legacy, and older-import notes, and is
-   never backfilled. No edit-history claim may be made: only the
-   latest edit time exists.
+16. **Note/task edits stay honest:** `PATCH /notes/{id}` and
+   `PATCH /tasks/{id}` are partial edits (omitted fields kept,
+   empty patch 422, `created_at` never rewritten; a task's
+   `due_date` may be cleared with `null` only when the merged
+   task does not recur). `updated_at` records only real API
+   edits — it stays `null` for never-edited, legacy, and
+   older-import notes/tasks, and is never backfilled. No
+   edit-history claim may be made: only the latest edit time
+   exists.
 
 ## Roadmap order
 

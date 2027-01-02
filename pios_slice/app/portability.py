@@ -177,7 +177,8 @@ def plan_import(store: Store, payload: ImportPayload) -> dict:
                           "tags": item.tags,
                           "recurrence": item.recurrence.value,
                           "created_at": item.created_at,
-                          "completed_at": item.completed_at})
+                          "completed_at": item.completed_at,
+                          "updated_at": item.updated_at})
         if item.id is not None:
             task_tokens.setdefault(item.id, token)
 

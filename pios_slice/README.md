@@ -40,14 +40,18 @@ documents every update in
 
 ## What it does
 
-- **Memory:** create/list/edit/delete notes and create/list/delete
-  tasks (both with tags; tasks run `todo → doing → done / dropped`,
-  optional due date, optional recurrence — see below). Note edits
-  are partial (`PATCH /notes/{id}`: omitted fields keep their
-  values, an empty patch is a 422), preserve `created_at`, and
-  record `updated_at`; a note never edited through the API shows
-  `updated_at: null` — the edit time is never invented, including
-  for legacy databases and older imports.
+- **Memory:** create/list/edit/delete notes and tasks (both with
+  tags; tasks run `todo → doing → done / dropped`, optional due
+  date, optional recurrence — see below). Edits are partial
+  (`PATCH /notes/{id}` and `PATCH /tasks/{id}`: omitted fields
+  keep their values, an empty patch is a 422; a task's `due_date`
+  may be set to `null` to clear it, and the merged task must
+  still satisfy recurrence-needs-a-due-date), preserve
+  `created_at`, and record `updated_at`; a note or task never
+  edited through the API shows `updated_at: null` — the edit time
+  is never invented, including for legacy databases and older
+  imports. Editing and completing a recurring task in one PATCH
+  spawns the next occurrence with the edited fields.
 - **Search:** `GET /search?q=...` ranks notes + tasks with pure-Python
   **hybrid lexical search plus local LSA embeddings**. The lexical part
   is word TF-IDF/cosine (65%) plus character 3-5-gram TF-IDF/cosine
@@ -431,7 +435,7 @@ a seeded local run, regenerated as the UI changes.
 | PATCH | `/notes/{id}` | Partially edit a note (title/body/tags; empty patch 422, `created_at` preserved, `updated_at` recorded) |
 | DELETE | `/notes/{id}` | Delete a note (privacy control) |
 | POST / GET | `/tasks` | Create / list tasks (`?status=` filter) |
-| PATCH | `/tasks/{id}` | Move task through its status pipeline; completing an open recurring task spawns `next_occurrence` |
+| PATCH | `/tasks/{id}` | Partially edit a task (title/detail/status/due_date/tags/recurrence; empty patch or recurrence without due date 422, `created_at` preserved, `updated_at` recorded); completing an open recurring task spawns `next_occurrence` |
 | GET | `/reminders?within_days=&date=` | Overdue + soon-due open tasks by urgency (read-only, no notification sent) |
 | DELETE | `/tasks/{id}` | Delete a task |
 | GET | `/search?q=&limit=` | Ranked search over notes + tasks |
@@ -510,11 +514,13 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-81 tests. Covers note/task CRUD and delete (including partial note
-edits: omitted fields kept, `created_at` preserved, `updated_at`
-null until first edit, empty/blank patch 422, edited body searchable,
-`updated_at` surviving export/import, legacy database gaining the
-column without backfill), status pipeline + filtering,
+85 tests. Covers note/task CRUD and delete (including partial note
+and task edits: omitted fields kept, `created_at` preserved,
+`updated_at` null until first edit, empty/blank/null patch 422,
+edited body/detail searchable, task due-date clearing with the
+recurrence guard, edit-and-complete spawning the edited occurrence,
+`updated_at` surviving export/import, legacy databases gaining the
+columns without backfill), status pipeline + filtering,
 goals/OKRs (CRUD with null progress before key results,
 weighted/capped KR progress incl. decreasing metrics and
 overshoot, target==start 422, 100% not auto-completing, task/habit

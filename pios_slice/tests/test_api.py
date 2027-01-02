@@ -126,6 +126,133 @@ def test_pre_updated_at_database_gains_column(tmp_path):
     assert edited["created_at"] == "2026-12-01T00:00:00+00:00"
 
 
+def test_task_partial_edit_preserves_created_at(client):
+    task = client.post("/tasks", json={
+        "title": "Apply to roles", "detail": "first draft",
+        "due_date": "2027-01-10", "tags": ["career"]}).json()
+    assert task["updated_at"] is None  # never edited yet
+
+    r = client.patch(f"/tasks/{task['id']}",
+                     json={"detail": "revised Spring Boot detail"})
+    assert r.status_code == 200
+    edited = r.json()
+    assert edited["detail"] == "revised Spring Boot detail"
+    assert edited["title"] == "Apply to roles"   # omitted = kept
+    assert edited["status"] == "todo"            # omitted = kept
+    assert edited["due_date"] == "2027-01-10"    # omitted = kept
+    assert edited["tags"] == ["career"]          # omitted = kept
+    assert edited["created_at"] == task["created_at"]
+    assert edited["updated_at"] is not None
+    assert edited["next_occurrence"] is None
+
+    # Tags cleaned/deduped like on create; due_date null clears it;
+    # search sees the edited detail.
+    r = client.patch(f"/tasks/{task['id']}",
+                     json={"tags": [" java ", "java", ""],
+                           "due_date": None})
+    assert r.json()["tags"] == ["java"]
+    assert r.json()["due_date"] is None
+    hits = client.get("/search",
+                      params={"q": "Spring Boot detail"}).json()
+    assert hits and hits[0]["id"] == task["id"]
+    assert "Edit task" in client.get("/").text
+
+
+def test_task_edit_validation_and_recurrence_guard(client):
+    task = client.post("/tasks", json={
+        "title": "Weekly review", "due_date": "2027-01-04",
+        "recurrence": "weekly"}).json()
+    url = f"/tasks/{task['id']}"
+    assert client.patch(url, json={}).status_code == 422
+    assert client.patch(url, json={"title": "  "}).status_code == 422
+    assert client.patch(url, json={"title": None}).status_code == 422
+    assert client.patch(url, json={"status": None}).status_code == 422
+    # Clearing the due date of a recurring task would strand the
+    # recurrence, so the merged result is rejected, untouched.
+    assert client.patch(url, json={"due_date": None}).status_code == 422
+    assert client.patch("/tasks/9999",
+                        json={"title": "x"}).status_code == 404
+    after = client.get("/tasks").json()[0]
+    assert after["title"] == "Weekly review"
+    assert after["due_date"] == "2027-01-04"
+    assert after["updated_at"] is None  # failed patches wrote nothing
+
+    # Turning recurrence off and clearing the date together is fine.
+    r = client.patch(url, json={"recurrence": "none",
+                                "due_date": None})
+    assert r.status_code == 200
+    assert r.json()["recurrence"] == "none"
+    assert r.json()["due_date"] is None
+
+
+def test_task_edit_and_complete_spawns_edited_occurrence(client):
+    task = client.post("/tasks", json={
+        "title": "Old title", "due_date": "2027-01-04",
+        "recurrence": "weekly", "tags": ["career"]}).json()
+    r = client.patch(f"/tasks/{task['id']}", json={
+        "title": "New title", "tags": ["java"], "status": "done"})
+    assert r.status_code == 200
+    done = r.json()
+    assert done["status"] == "done"
+    assert done["completed_at"] is not None
+    nxt = done["next_occurrence"]
+    assert nxt is not None
+    # The spawn carries the edited fields, due one interval on,
+    # and is itself never-edited.
+    assert nxt["title"] == "New title"
+    assert nxt["tags"] == ["java"]
+    assert nxt["due_date"] == "2027-01-11"
+    assert nxt["status"] == "todo"
+    assert nxt["updated_at"] is None
+
+
+def test_task_updated_at_export_import_and_legacy_db(client, tmp_path):
+    task = client.post("/tasks", json={"title": "Editable"}).json()
+    client.patch(f"/tasks/{task['id']}", json={"detail": "edited"})
+    exported = client.get("/export").json()["tasks"][0]
+    assert exported["updated_at"] is not None
+
+    fresh = create_app(Store(str(tmp_path / "fresh.db")))
+    with TestClient(fresh) as c2:
+        payload = client.get("/export").json()
+        assert c2.post("/import", json=payload).status_code == 200
+        imported = c2.get("/tasks").json()[0]
+        assert imported["updated_at"] == exported["updated_at"]
+        # An older export without updated_at imports as null
+        # (unknown), never stamped with the import date.
+        legacy = {"schema_version": 1, "tasks": [{
+            "title": "Legacy task",
+            "created_at": "2026-12-01T00:00:00+00:00"}]}
+        assert c2.post("/import", json=legacy).status_code == 200
+        legacy_task = [t for t in c2.get("/tasks").json()
+                       if t["title"] == "Legacy task"][0]
+        assert legacy_task["updated_at"] is None
+
+    # A pre-updated_at tasks table gains the column in place,
+    # existing rows left null (unknown, not backfilled).
+    import sqlite3
+    db_path = str(tmp_path / "legacy.db")
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', "
+        "status TEXT NOT NULL DEFAULT 'todo', due_date TEXT, "
+        "tags TEXT NOT NULL DEFAULT '[]', "
+        "recurrence TEXT NOT NULL DEFAULT 'none', "
+        "created_at TEXT NOT NULL, completed_at TEXT)")
+    conn.execute(
+        "INSERT INTO tasks(title, created_at) VALUES "
+        "('Old task', '2026-12-01T00:00:00+00:00')")
+    conn.commit()
+    conn.close()
+    store = Store(db_path)
+    old = store.list_tasks()[0]
+    assert old["updated_at"] is None
+    edited = store.update_task(old["id"], {"detail": "now editable"})
+    assert edited["updated_at"] is not None
+    assert edited["created_at"] == "2026-12-01T00:00:00+00:00"
+
+
 def test_task_pipeline_and_filter(client):
     r = client.post("/tasks", json={"title": "Apply to backend roles",
                                     "detail": "Pune first", "due_date": "2026-12-29"})
